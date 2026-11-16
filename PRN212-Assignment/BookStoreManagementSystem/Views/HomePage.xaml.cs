@@ -39,7 +39,6 @@ namespace BookStoreManagementSystem
 
         private void HomePage_Loaded(object sender, RoutedEventArgs e)
         {
-            EnsureRichSampleCatalogIfNeeded();
             UpdateUserHeaderUI();
             LoadDataFromDatabase();
             LoadUserCartFromDatabase();
@@ -114,144 +113,6 @@ namespace BookStoreManagementSystem
             {
                 gridHeaderSearchBar.Visibility = Visibility.Visible;
                 txtSearch.Focus();
-            }
-        }
-
-        public static void EnsureRichSampleCatalogIfNeeded()
-        {
-            try
-            {
-                using var context = new BookStoreDbContext();
-                EnsureValidBookCoversInDatabase(context);
-                if (context.Books.Count() <= 3)
-                {
-                    var extraCategories = new (string Name, string Desc)[]
-                    {
-                        ("Văn học - Tiểu thuyết", "Tác phẩm văn học kinh điển trong nước và quốc tế"),
-                        ("Kỹ năng sống - Tâm lý", "Sách phát triển bản thân, tư duy phản biện và tâm lý học"),
-                        ("Khoa học - Lịch sử", "Khám phá vũ trụ, lịch sử nhân loại và tri thức khoa học")
-                    };
-
-                    foreach (var c in extraCategories)
-                    {
-                        if (!context.Categories.Any(x => x.CategoryName == c.Name))
-                        {
-                            context.Categories.Add(new Category { CategoryName = c.Name, Description = c.Desc });
-                        }
-                    }
-                    context.SaveChanges();
-
-                    var catMap = context.Categories.ToDictionary(c => c.CategoryName, c => c.CategoryId);
-                    int defaultCatId = catMap.Values.FirstOrDefault();
-
-                var starterBooks = new[]
-                    {
-                        new Book
-                        {
-                            CategoryId = catMap.GetValueOrDefault("Công nghệ thông tin", defaultCatId),
-                            Title = "The Pragmatic Programmer",
-                            Author = "Andrew Hunt & David Thomas",
-                            Publisher = "Addison-Wesley",
-                            PublicationYear = 2019,
-                            Isbn = "9780135957059",
-                            Price = 520000m,
-                            StockQuantity = 18,
-                            BookStatus = "Bán",
-                            Description = "Cuốn sách gối đầu giường giúp lập trình viên rèn luyện tư duy thiết kế phần mềm chuyên nghiệp."
-                        },
-                        new Book
-                        {
-                            CategoryId = catMap.GetValueOrDefault("Công nghệ thông tin", defaultCatId),
-                            Title = "Designing Data-Intensive Applications",
-                            Author = "Martin Kleppmann",
-                            Publisher = "O'Reilly Media",
-                            PublicationYear = 2017,
-                            Isbn = "9781449373320",
-                            Price = 650000m,
-                            StockQuantity = 10,
-                            BookStatus = "Cho thuê",
-                            Description = "Kiến thức cốt lõi về kiến trúc hệ thống phân tán, cơ sở dữ liệu lớn và xử lý dữ liệu hiệu năng cao."
-                        },
-                        new Book
-                        {
-                            CategoryId = catMap.GetValueOrDefault("Kinh tế - Khởi nghiệp", defaultCatId),
-                            Title = "Khởi Nghiệp Tinh Gọn (The Lean Startup)",
-                            Author = "Eric Ries",
-                            Publisher = "NXB Trẻ",
-                            PublicationYear = 2021,
-                            Isbn = "9786041182011",
-                            Price = 155000m,
-                            StockQuantity = 25,
-                            BookStatus = "Bán",
-                            Description = "Phương pháp xây dựng doanh nghiệp khởi nghiệp hiện đại, tối ưu sản phẩm và kiểm chứng thị trường."
-                        },
-                        new Book
-                        {
-                            CategoryId = catMap.GetValueOrDefault("Kinh tế - Khởi nghiệp", defaultCatId),
-                            Title = "Tâm Lý Học Về Tiền (The Psychology of Money)",
-                            Author = "Morgan Housel",
-                            Publisher = "NXB Dân Trí",
-                            PublicationYear = 2022,
-                            Isbn = "9786043317015",
-                            Price = 189000m,
-                            StockQuantity = 12,
-                            BookStatus = "Cho thuê",
-                            Description = "19 câu chuyện sâu sắc về cách con người ứng xử với tiền bạc, đầu tư và hạnh phúc tài chính."
-                        },
-                        new Book
-                        {
-                            CategoryId = catMap.GetValueOrDefault("Văn học - Tiểu thuyết", defaultCatId),
-                            Title = "Nhà Giả Kim (The Alchemist)",
-                            Author = "Paulo Coelho",
-                            Publisher = "NXB Hội Nhà Văn",
-                            PublicationYear = 2020,
-                            Isbn = "9786049916441",
-                            Price = 85000m,
-                            StockQuantity = 35,
-                            BookStatus = "Bán",
-                            Description = "Hành trình đi tìm kho báu và theo đuổi ước mơ của chàng chăn cừu Santiago."
-                        },
-                        new Book
-                        {
-                            CategoryId = catMap.GetValueOrDefault("Kỹ năng sống - Tâm lý", defaultCatId),
-                            Title = "Tư Duy Nhanh Và Chậm (Thinking, Fast and Slow)",
-                            Author = "Daniel Kahneman",
-                            Publisher = "NXB Thế Giới",
-                            PublicationYear = 2021,
-                            Isbn = "9786047791026",
-                            Price = 245000m,
-                            StockQuantity = 14,
-                            BookStatus = "Cho thuê",
-                            Description = "Khám phá hai hệ thống tư duy chi phối nhận thức và quyết định của con người."
-                        },
-                        new Book
-                        {
-                            CategoryId = catMap.GetValueOrDefault("Khoa học - Lịch sử", defaultCatId),
-                            Title = "Sapiens: Lược Sử Loài Người",
-                            Author = "Yuval Noah Harari",
-                            Publisher = "NXB Tri Thức",
-                            PublicationYear = 2021,
-                            Isbn = "9786049436253",
-                            Price = 260000m,
-                            StockQuantity = 22,
-                            BookStatus = "Bán",
-                            Description = "Toàn cảnh lịch sử tiến hóa, văn minh và tương lai của loài người."
-                        }
-                    };
-
-                    foreach (var b in starterBooks)
-                    {
-                        if (!context.Books.Any(x => x.Isbn == b.Isbn))
-                        {
-                            context.Books.Add(b);
-                        }
-                    }
-                    context.SaveChanges();
-                }
-            }
-            catch
-            {
-                // Ignore if DB connection isn't ready yet; LoadDataFromDatabase will report if needed
             }
         }
 
@@ -1122,29 +983,7 @@ namespace BookStoreManagementSystem
                 return defaultCustomer.UserId;
             }
 
-            var role = context.Roles.FirstOrDefault() ?? new Role { RoleName = "Customer" };
-            if (role.RoleId == 0)
-            {
-                context.Roles.Add(role);
-                context.SaveChanges();
-            }
-
-            var newGuestUser = new User
-            {
-                RoleId = role.RoleId,
-                FullName = "Khách hàng BookStore",
-                Email = "khachhang@bookstore.com",
-                PasswordHash = "123456",
-                PhoneNumber = txtCheckoutPhone.Text.Trim(),
-                Address = txtCheckoutAddress.Text.Trim(),
-                CreatedAt = DateTime.UtcNow
-            };
-            context.Users.Add(newGuestUser);
-            context.SaveChanges();
-
-            SessionManager.CurrentUser = newGuestUser;
-            UpdateUserHeaderUI();
-            return newGuestUser.UserId;
+            throw new InvalidOperationException("Không tìm thấy tài khoản khách hàng trong CSDL. Vui lòng đăng nhập!");
         }
 
         private void btnCheckout_Click(object sender, RoutedEventArgs e)

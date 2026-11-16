@@ -37,7 +37,6 @@ namespace BookStoreManagementSystem
 
         private void BookListWindow_Loaded(object sender, RoutedEventArgs e)
         {
-            HomePage.EnsureRichSampleCatalogIfNeeded();
             UpdateUserHeaderUI();
             LoadAllBooksFromDatabase();
         }

@@ -32,7 +32,6 @@ namespace BookStoreManagementSystem
 
         private void CartCheckoutWindow_Loaded(object sender, RoutedEventArgs e)
         {
-            HomePage.EnsureRichSampleCatalogIfNeeded();
             EnsureUserSession();
             LoadCartFromDatabase();
         }

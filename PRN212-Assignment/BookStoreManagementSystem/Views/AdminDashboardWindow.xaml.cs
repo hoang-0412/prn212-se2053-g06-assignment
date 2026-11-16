@@ -39,7 +39,6 @@ namespace BookStoreManagementSystem
 
         private void AdminDashboardWindow_Loaded(object sender, RoutedEventArgs e)
         {
-            HomePage.EnsureRichSampleCatalogIfNeeded();
             SetActiveTab("Overview");
             LoadAllDashboardData();
         }

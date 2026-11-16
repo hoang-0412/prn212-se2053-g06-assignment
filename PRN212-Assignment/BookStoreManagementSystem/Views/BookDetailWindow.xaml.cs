@@ -33,7 +33,6 @@ namespace BookStoreManagementSystem
 
         private void BookDetailWindow_Loaded(object sender, RoutedEventArgs e)
         {
-            HomePage.EnsureRichSampleCatalogIfNeeded();
             UpdateHeaderAuthUI();
             LoadBookDetail(_currentBookId);
         }
