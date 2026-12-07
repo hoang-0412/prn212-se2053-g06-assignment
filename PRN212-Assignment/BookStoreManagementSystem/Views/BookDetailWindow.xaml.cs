@@ -121,8 +121,8 @@ namespace BookStoreManagementSystem
             borderStatusBadge.Background = new BrushConverter().ConvertFromString(_currentBook.StatusBadgeColor) as Brush;
 
             txtStockBadge.Text = _currentBook.StockStatusText;
-            borderStockBadge.Background = new SolidColorBrush((Color)ColorConverter.ConvertFromString(_currentBook.IsInStock ? "#DCFCE7" : "#FEE2E2"));
-            txtStockBadge.Foreground = new SolidColorBrush((Color)ColorConverter.ConvertFromString(_currentBook.StockBadgeColor));
+            borderStockBadge.Background = new SolidColorBrush((Color)ColorConverter.ConvertFromString(_currentBook.StockBadgeColor));
+            txtStockBadge.Foreground = new SolidColorBrush((Color)ColorConverter.ConvertFromString(_currentBook.StockTextColor));
 
             txtPublisher.Text = string.IsNullOrWhiteSpace(_currentBook.Publisher) ? "Đang cập nhật" : _currentBook.Publisher;
             txtPublicationYear.Text = _currentBook.PublicationYear.HasValue ? _currentBook.PublicationYear.Value.ToString() : "Đang cập nhật";
@@ -131,7 +131,7 @@ namespace BookStoreManagementSystem
 
             txtBuyPrice.Text = _currentBook.FormattedPrice;
             txtBuyQuantity.Text = _buyQuantity.ToString();
-            txtDescription.Text = _currentBook.Description;
+            txtDescription.Text = _currentBook.DescriptionDisplay;
 
             bool canBuy = _currentBook.IsInStock && _currentBook.IsForSale;
             bool canRent = _currentBook.IsInStock && _currentBook.IsForRent;
@@ -373,7 +373,7 @@ namespace BookStoreManagementSystem
             txtExpectedDueDate.Text = $"📅 Hạn hoàn trả dự kiến: {DateTime.Now.AddDays(days):dd/MM/yyyy}";
         }
 
-        private void AddBookToUserCart(int quantity, bool navigateToHome)
+        private void AddBookToUserCart(int quantity, bool navigateToHome, int rentalDays = 0)
         {
             if (_currentBook == null || !_currentBook.IsInStock)
             {
@@ -381,60 +381,81 @@ namespace BookStoreManagementSystem
                 return;
             }
 
+            if (!SessionManager.RequireLogin(this)) return;
+            UpdateHeaderAuthUI();
+
             try
             {
                 using var context = new BookStoreDbContext();
-                int? userId = SessionManager.CurrentUser?.UserId;
+                int userId = SessionManager.CurrentUser!.UserId;
 
-                if (!userId.HasValue)
+                var dbBook = context.Books.FirstOrDefault(b => b.BookId == _currentBook.BookId);
+                if (dbBook == null || dbBook.StockQuantity <= 0)
                 {
-                    var customer = context.Users.Include(u => u.Role).FirstOrDefault(u => u.RoleId == 1)
-                                   ?? context.Users.Include(u => u.Role).FirstOrDefault();
-                    if (customer != null)
-                    {
-                        SessionManager.CurrentUser = customer;
-                        userId = customer.UserId;
-                        UpdateHeaderAuthUI();
-                    }
+                    MessageBox.Show("Sách này hiện đã hết hàng trong kho!", "Hết hàng", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    LoadBookDetail(_currentBook.BookId);
+                    return;
                 }
 
-                if (userId.HasValue)
+                var cart = context.Carts
+                    .Include(c => c.CartItems)
+                    .FirstOrDefault(c => c.UserId == userId);
+
+                if (cart == null)
                 {
-                    var cart = context.Carts
-                        .Include(c => c.CartItems)
-                        .FirstOrDefault(c => c.UserId == userId.Value);
-
-                    if (cart == null)
+                    cart = new Cart
                     {
-                        cart = new Cart
-                        {
-                            UserId = userId.Value,
-                            CreatedAt = DateTime.UtcNow,
-                            UpdatedAt = DateTime.UtcNow
-                        };
-                        context.Carts.Add(cart);
-                        context.SaveChanges();
-                    }
-
-                    var item = cart.CartItems.FirstOrDefault(ci => ci.BookId == _currentBook.BookId);
-                    if (item != null)
-                    {
-                        item.Quantity = Math.Min(_currentBook.StockQuantity, item.Quantity + quantity);
-                    }
-                    else
-                    {
-                        context.CartItems.Add(new CartItem
-                        {
-                            CartId = cart.CartId,
-                            BookId = _currentBook.BookId,
-                            Quantity = Math.Min(_currentBook.StockQuantity, quantity),
-                            AddedAt = DateTime.UtcNow
-                        });
-                    }
-
-                    cart.UpdatedAt = DateTime.UtcNow;
+                        UserId = userId,
+                        CreatedAt = DateTime.UtcNow,
+                        UpdatedAt = DateTime.UtcNow
+                    };
+                    context.Carts.Add(cart);
                     context.SaveChanges();
                 }
+
+                var item = cart.CartItems.FirstOrDefault(ci => ci.BookId == _currentBook.BookId);
+                if (item != null)
+                {
+                    if (item.Quantity >= dbBook.StockQuantity)
+                    {
+                        if (_currentBook.IsForRent && rentalDays > 0)
+                        {
+                            SessionManager.SetCartRentalDays(userId, _currentBook.BookId, rentalDays);
+                        }
+                        if (navigateToHome)
+                        {
+                            var cartWin = new CartCheckoutWindow();
+                            cartWin.Show();
+                            Close();
+                        }
+                        else
+                        {
+                            MessageBox.Show($"Bạn đã có tối đa {item.Quantity} cuốn '{_currentBook.Title}' trong giỏ hàng!", "Giới hạn tồn kho", MessageBoxButton.OK, MessageBoxImage.Warning);
+                        }
+                        return;
+                    }
+                    item.Quantity = Math.Min(dbBook.StockQuantity, item.Quantity + quantity);
+                }
+                else
+                {
+                    context.CartItems.Add(new CartItem
+                    {
+                        CartId = cart.CartId,
+                        BookId = _currentBook.BookId,
+                        Quantity = Math.Min(dbBook.StockQuantity, quantity),
+                        AddedAt = DateTime.UtcNow
+                    });
+                }
+
+                if (_currentBook.IsForRent)
+                {
+                    int chosenDays = rentalDays > 0 ? rentalDays : GetSelectedRentPackage().Days;
+                    SessionManager.SetCartRentalDays(userId, _currentBook.BookId, chosenDays);
+                }
+
+                cart.UpdatedAt = DateTime.UtcNow;
+                context.SaveChanges();
+                headerControl?.RefreshCartBadgeFromDb();
 
                 if (navigateToHome)
                 {
@@ -472,12 +493,15 @@ namespace BookStoreManagementSystem
         private void btnAddRentToCart_Click(object sender, RoutedEventArgs e)
         {
             if (_currentBook == null || !_currentBook.IsForRent) return;
-            AddBookToUserCart(1, navigateToHome: false);
+            var (days, _) = GetSelectedRentPackage();
+            AddBookToUserCart(1, navigateToHome: false, rentalDays: days);
         }
 
         private void btnRentNow_Click(object sender, RoutedEventArgs e)
         {
             if (_currentBook == null || !_currentBook.IsInStock || !_currentBook.IsForRent) return;
+            if (!SessionManager.RequireLogin(this)) return;
+            UpdateHeaderAuthUI();
 
             var (days, fee) = GetSelectedRentPackage();
             txtModalRentBookTitle.Text = _currentBook.Title;
@@ -493,6 +517,8 @@ namespace BookStoreManagementSystem
         private void btnConfirmQuickRent_Click(object sender, RoutedEventArgs e)
         {
             if (_currentBook == null) return;
+            if (!SessionManager.RequireLogin(this)) return;
+            UpdateHeaderAuthUI();
 
             var phone = txtModalRentPhone.Text.Trim();
             var address = txtModalRentAddress.Text.Trim();
@@ -516,32 +542,15 @@ namespace BookStoreManagementSystem
                     return;
                 }
 
-                int userId;
-                if (SessionManager.CurrentUser != null)
-                {
-                    userId = SessionManager.CurrentUser.UserId;
-                }
-                else
-                {
-                    var fallbackUser = context.Users.Include(u => u.Role).FirstOrDefault(u => u.RoleId == 1)
-                                       ?? context.Users.Include(u => u.Role).FirstOrDefault();
-                    if (fallbackUser == null)
-                    {
-                        MessageBox.Show("Không tìm thấy tài khoản khách hàng trong CSDL!", "Lỗi", MessageBoxButton.OK, MessageBoxImage.Error);
-                        return;
-                    }
-                    SessionManager.CurrentUser = fallbackUser;
-                    userId = fallbackUser.UserId;
-                    UpdateHeaderAuthUI();
-                }
+                int userId = SessionManager.CurrentUser!.UserId;
 
                 var rentalOrder = new Order
                 {
                     UserId = userId,
                     TotalAmount = fee,
                     OrderStatus = "Renting",
-                    ShippingAddress = $"[THUÊ {days} NGÀY - Hạn trả: {dueDateStr}] {address}",
-                    RecipientPhone = phone,
+                    ShippingAddress = OrderViewModel.SafeTruncate($"[THUÊ {days} NGÀY - Hạn trả: {dueDateStr}] {address}", 255),
+                    RecipientPhone = OrderViewModel.SafeTruncate(phone, 20),
                     PaymentMethod = $"Thuê sách ({days} ngày)",
                     PaymentStatus = "Paid",
                     CreatedAt = DateTime.UtcNow
@@ -636,6 +645,8 @@ namespace BookStoreManagementSystem
 
         private void btnOpenProfile_Click(object sender, RoutedEventArgs e)
         {
+            if (!SessionManager.RequireLogin(this)) return;
+            UpdateHeaderAuthUI();
             var profileWin = new UserProfileWindow("BookList");
             profileWin.Show();
             Close();
