@@ -17,6 +17,7 @@ namespace BookStoreManagementSystem
     {
         private readonly ObservableCollection<CartItemViewModel> _cartItems = new();
         private readonly ObservableCollection<VoucherWalletViewModel> _savedVouchers = new();
+        private readonly ObservableCollection<VoucherAdminViewModel> _quickVouchers = new();
         private readonly Dictionary<int, int> _bookStockMap = new();
         private string _appliedVoucher = string.Empty;
         private string _lastInvoiceText = string.Empty;
@@ -27,34 +28,25 @@ namespace BookStoreManagementSystem
             InitializeComponent();
             icCartItems.ItemsSource = _cartItems;
             cbSavedVouchers.ItemsSource = _savedVouchers;
+            icQuickVouchers.ItemsSource = _quickVouchers;
             Loaded += CartCheckoutWindow_Loaded;
         }
 
         private void CartCheckoutWindow_Loaded(object sender, RoutedEventArgs e)
         {
-            HomePage.EnsureRichSampleCatalogIfNeeded();
-            EnsureUserSession();
+            if (!EnsureUserSession())
+            {
+                var homeWin = new HomePage();
+                homeWin.Show();
+                Close();
+                return;
+            }
             LoadCartFromDatabase();
         }
 
-        private void EnsureUserSession()
+        private bool EnsureUserSession()
         {
-            if (SessionManager.CurrentUser == null)
-            {
-                try
-                {
-                    using var context = new BookStoreDbContext();
-                    var customer = context.Users.Include(u => u.Role).FirstOrDefault(u => u.RoleId == 1)
-                                   ?? context.Users.Include(u => u.Role).FirstOrDefault();
-                    if (customer != null)
-                    {
-                        SessionManager.CurrentUser = customer;
-                    }
-                }
-                catch
-                {
-                }
-            }
+            if (!SessionManager.RequireLogin(this)) return false;
 
             headerControl?.RefreshAuthAndCart();
 
@@ -64,6 +56,7 @@ namespace BookStoreManagementSystem
                 txtRecipientPhone.Text = SessionManager.CurrentUser.PhoneNumber ?? string.Empty;
                 txtShippingAddress.Text = SessionManager.CurrentUser.Address ?? string.Empty;
             }
+            return true;
         }
 
         private void LoadCartFromDatabase()
@@ -97,7 +90,12 @@ namespace BookStoreManagementSystem
 
                         _bookStockMap[ci.BookId] = ci.Book.StockQuantity;
                         bool isRent = string.Equals(ci.Book.BookStatus, "Cho thuê", StringComparison.OrdinalIgnoreCase);
-                        decimal rent7Price = Math.Max(10000m, Math.Round(ci.Book.Price * 0.15m / 1000m, 0) * 1000m);
+                        int rentDays = isRent
+                            ? SessionManager.GetCartRentalDays(SessionManager.CurrentUser.UserId, ci.BookId, 7)
+                            : 0;
+                        decimal rentPrice = isRent
+                            ? BookCardViewModel.CalculateRentalPrice(ci.Book.Price, rentDays)
+                            : ci.Book.Price;
 
                         var coverBytes = ci.Book.BookImages.FirstOrDefault(i => i.IsCover)?.ImageData
                                          ?? ci.Book.BookImages.FirstOrDefault()?.ImageData;
@@ -107,16 +105,17 @@ namespace BookStoreManagementSystem
                             BookId = ci.BookId,
                             Title = ci.Book.Title,
                             OriginalBookPrice = ci.Book.Price,
-                            UnitPrice = isRent ? rent7Price : ci.Book.Price,
+                            UnitPrice = rentPrice,
                             Quantity = ci.Quantity,
                             OrderType = isRent ? "Thuê" : "Mua",
-                            RentalDays = isRent ? 7 : 0,
+                            RentalDays = rentDays,
                             IsForRent = isRent,
                             CoverImage = BookCardViewModel.LoadImageSafe(coverBytes)
                         });
                     }
                 }
 
+                LoadQuickVouchers(context);
                 LoadSavedVouchers(context);
                 RecalculateSummary();
             }
@@ -183,16 +182,18 @@ namespace BookStoreManagementSystem
             decimal discount = 0m;
 
             string code = _appliedVoucher.ToUpperInvariant();
-            if (subtotal > 0 && !string.IsNullOrEmpty(code))
+            if (subtotal > 0 && !string.IsNullOrEmpty(code) && SessionManager.CurrentUser != null)
             {
                 using var context = new BookStoreDbContext();
-                var voucher = context.Vouchers.AsNoTracking().FirstOrDefault(v => v.Code == code);
-                if (voucher != null && voucher.IsActive && voucher.StartAt <= DateTime.UtcNow && voucher.ExpiryAt >= DateTime.UtcNow)
+                if (TryResolveValidUserVoucher(context, SessionManager.CurrentUser.UserId, code, out var voucher, out _, out _))
                 {
-                    discount = CalculateVoucherDiscount(voucher, subtotal, shipping);
-                    txtSummaryDiscountLabel.Text = $"Giảm giá ({voucher.Code}):";
+                    discount = CalculateVoucherDiscount(voucher!, subtotal, shipping);
+                    txtSummaryDiscountLabel.Text = $"Giảm giá ({voucher!.Code}):";
                 }
-                else txtSummaryDiscountLabel.Text = "Voucher hết hạn hoặc không hoạt động:";
+                else
+                {
+                    txtSummaryDiscountLabel.Text = "Voucher hết hạn hoặc đã hết lượt:";
+                }
             }
             else
             {
@@ -207,6 +208,7 @@ namespace BookStoreManagementSystem
             txtSummaryFinalTotal.Text = $"{finalTotal:N0} đ";
 
             icCartItems.Items.Refresh();
+            headerControl?.SetCartCount(totalQty);
         }
 
         // ==================== ITEM ACTIONS & MODE SWITCHING ====================
@@ -229,7 +231,9 @@ namespace BookStoreManagementSystem
                 if (item.IsForSale) return;
                 item.OrderType = "Thuê";
                 item.RentalDays = 7;
-                item.UnitPrice = Math.Max(10000m, Math.Round(item.OriginalBookPrice * 0.15m / 1000m, 0) * 1000m);
+                item.UnitPrice = BookCardViewModel.CalculateRentalPrice(item.OriginalBookPrice, 7);
+                if (SessionManager.CurrentUser != null)
+                    SessionManager.SetCartRentalDays(SessionManager.CurrentUser.UserId, item.BookId, 7);
                 RecalculateSummary();
             }
         }
@@ -241,7 +245,9 @@ namespace BookStoreManagementSystem
                 if (item.IsForSale) return;
                 item.OrderType = "Thuê";
                 item.RentalDays = 14;
-                item.UnitPrice = Math.Max(15000m, Math.Round(item.OriginalBookPrice * 0.25m / 1000m, 0) * 1000m);
+                item.UnitPrice = BookCardViewModel.CalculateRentalPrice(item.OriginalBookPrice, 14);
+                if (SessionManager.CurrentUser != null)
+                    SessionManager.SetCartRentalDays(SessionManager.CurrentUser.UserId, item.BookId, 14);
                 RecalculateSummary();
             }
         }
@@ -253,7 +259,9 @@ namespace BookStoreManagementSystem
                 if (item.IsForSale) return;
                 item.OrderType = "Thuê";
                 item.RentalDays = 30;
-                item.UnitPrice = Math.Max(25000m, Math.Round(item.OriginalBookPrice * 0.40m / 1000m, 0) * 1000m);
+                item.UnitPrice = BookCardViewModel.CalculateRentalPrice(item.OriginalBookPrice, 30);
+                if (SessionManager.CurrentUser != null)
+                    SessionManager.SetCartRentalDays(SessionManager.CurrentUser.UserId, item.BookId, 30);
                 RecalculateSummary();
             }
         }
@@ -269,6 +277,8 @@ namespace BookStoreManagementSystem
                 else
                 {
                     _cartItems.Remove(item);
+                    if (SessionManager.CurrentUser != null)
+                        SessionManager.RemoveCartRentalDays(SessionManager.CurrentUser.UserId, item.BookId);
                 }
                 SyncCartToDatabase();
                 RecalculateSummary();
@@ -298,6 +308,8 @@ namespace BookStoreManagementSystem
             if (sender is Button btn && btn.Tag is CartItemViewModel item)
             {
                 _cartItems.Remove(item);
+                if (SessionManager.CurrentUser != null)
+                    SessionManager.RemoveCartRentalDays(SessionManager.CurrentUser.UserId, item.BookId);
                 SyncCartToDatabase();
                 RecalculateSummary();
             }
@@ -309,12 +321,100 @@ namespace BookStoreManagementSystem
             if (MessageBox.Show("Bạn có chắc chắn muốn xóa toàn bộ sản phẩm trong giỏ hàng?", "Xác nhận", MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes)
             {
                 _cartItems.Clear();
+                if (SessionManager.CurrentUser != null)
+                    SessionManager.ClearCartRentalDays(SessionManager.CurrentUser.UserId);
                 SyncCartToDatabase();
                 RecalculateSummary();
             }
         }
 
         // ==================== VOUCHER & PAYMENT ====================
+        private void LoadQuickVouchers(BookStoreDbContext context)
+        {
+            _quickVouchers.Clear();
+            var now = DateTime.UtcNow;
+            var userId = SessionManager.CurrentUser?.UserId ?? 0;
+
+            var active = context.Vouchers
+                .AsNoTracking()
+                .Where(v => v.IsActive && v.StartAt <= now && v.ExpiryAt >= now)
+                .OrderByDescending(v => v.DiscountValue)
+                .ToList();
+
+            var userUsageMap = userId > 0
+                ? context.UserVouchers.AsNoTracking()
+                    .Where(uv => uv.UserId == userId)
+                    .ToDictionary(uv => uv.VoucherId, uv => uv.UsageCount)
+                : new Dictionary<int, int>();
+
+            foreach (var v in active)
+            {
+                bool alreadySaved = userUsageMap.TryGetValue(v.VoucherId, out int usedCount);
+                if (alreadySaved && usedCount >= v.MaxUsagePerUser) continue;
+                if (!alreadySaved && v.SavedCount >= v.TotalQuantity) continue;
+
+                _quickVouchers.Add(new VoucherAdminViewModel
+                {
+                    VoucherId = v.VoucherId,
+                    Name = v.Name,
+                    Code = v.Code,
+                    DiscountType = v.DiscountType,
+                    DiscountValue = v.DiscountValue,
+                    StartAt = v.StartAt,
+                    ExpiryAt = v.ExpiryAt,
+                    MaxUsagePerUser = v.MaxUsagePerUser,
+                    TotalQuantity = v.TotalQuantity,
+                    SavedCount = v.SavedCount,
+                    UsedCount = v.UsedCount,
+                    IsActive = v.IsActive
+                });
+            }
+
+            if (txtNoQuickVouchers != null)
+            {
+                txtNoQuickVouchers.Visibility = _quickVouchers.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+            }
+        }
+
+        private static bool TryResolveValidUserVoucher(
+            BookStoreDbContext context,
+            int userId,
+            string code,
+            out Voucher? voucher,
+            out UserVoucher? userVoucher,
+            out string errorMessage)
+        {
+            voucher = null;
+            userVoucher = null;
+            errorMessage = string.Empty;
+
+            if (string.IsNullOrWhiteSpace(code)) return false;
+
+            var now = DateTime.UtcNow;
+            var resolvedVoucher = context.Vouchers.FirstOrDefault(v => v.Code == code);
+            voucher = resolvedVoucher;
+            if (resolvedVoucher == null || !resolvedVoucher.IsActive || resolvedVoucher.StartAt > now || resolvedVoucher.ExpiryAt < now)
+            {
+                errorMessage = "Mã voucher không tồn tại, chưa bắt đầu hoặc đã hết hạn.";
+                return false;
+            }
+
+            userVoucher = context.UserVouchers.FirstOrDefault(uv => uv.UserId == userId && uv.VoucherId == resolvedVoucher.VoucherId);
+            if (userVoucher == null)
+            {
+                errorMessage = "Bạn chưa lưu voucher này.";
+                return false;
+            }
+
+            if (userVoucher.UsageCount >= resolvedVoucher.MaxUsagePerUser)
+            {
+                errorMessage = "Bạn đã sử dụng hết lượt cho phép của voucher này.";
+                return false;
+            }
+
+            return true;
+        }
+
         private void LoadSavedVouchers(BookStoreDbContext context)
         {
             _savedVouchers.Clear();
@@ -344,6 +444,10 @@ namespace BookStoreManagementSystem
                 cbSavedVouchers.SelectedIndex = 0;
                 _appliedVoucher = _savedVouchers[0].Code;
                 txtVoucherCode.Text = _appliedVoucher;
+            }
+            else if (_savedVouchers.Count == 0)
+            {
+                cbSavedVouchers.SelectedIndex = -1;
             }
         }
 
@@ -388,25 +492,49 @@ namespace BookStoreManagementSystem
             {
                 using var context = new BookStoreDbContext();
                 if (SessionManager.CurrentUser == null) return;
-                var voucher = context.Vouchers.FirstOrDefault(v => v.Code == code);
+                int userId = SessionManager.CurrentUser.UserId;
                 var now = DateTime.UtcNow;
-                if (voucher == null || !voucher.IsActive || voucher.StartAt > now || voucher.ExpiryAt < now || voucher.SavedCount >= voucher.TotalQuantity)
+
+                var voucher = context.Vouchers.FirstOrDefault(v => v.Code == code);
+                if (voucher == null || !voucher.IsActive || voucher.StartAt > now || voucher.ExpiryAt < now)
                 {
-                    MessageBox.Show("Mã voucher không tồn tại, đã hết hạn hoặc đã hết lượt lưu.", "Voucher không hợp lệ", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    _appliedVoucher = string.Empty;
+                    RecalculateSummary();
+                    MessageBox.Show("Mã voucher không tồn tại, chưa đến hạn hoặc đã hết hạn.", "Voucher không hợp lệ", MessageBoxButton.OK, MessageBoxImage.Warning);
                     return;
                 }
 
-                var saved = context.UserVouchers.FirstOrDefault(uv => uv.UserId == SessionManager.CurrentUser.UserId && uv.VoucherId == voucher.VoucherId);
-                if (saved == null)
+                var saved = context.UserVouchers.FirstOrDefault(uv => uv.UserId == userId && uv.VoucherId == voucher.VoucherId);
+                if (saved != null)
                 {
-                    context.UserVouchers.Add(new UserVoucher { UserId = SessionManager.CurrentUser.UserId, VoucherId = voucher.VoucherId, SavedAt = now });
+                    if (saved.UsageCount >= voucher.MaxUsagePerUser)
+                    {
+                        _appliedVoucher = string.Empty;
+                        RecalculateSummary();
+                        MessageBox.Show("Bạn đã sử dụng hết số lượt cho phép của voucher này!", "Hết lượt sử dụng", MessageBoxButton.OK, MessageBoxImage.Warning);
+                        return;
+                    }
+                }
+                else
+                {
+                    if (voucher.SavedCount >= voucher.TotalQuantity)
+                    {
+                        _appliedVoucher = string.Empty;
+                        RecalculateSummary();
+                        MessageBox.Show("Voucher này đã hết số lượng có thể lưu.", "Voucher đã hết lượt", MessageBoxButton.OK, MessageBoxImage.Warning);
+                        return;
+                    }
+
+                    context.UserVouchers.Add(new UserVoucher { UserId = userId, VoucherId = voucher.VoucherId, SavedAt = now });
                     voucher.SavedCount++;
                     context.SaveChanges();
                 }
+
                 _appliedVoucher = voucher.Code;
+                LoadQuickVouchers(context);
                 LoadSavedVouchers(context);
                 RecalculateSummary();
-                MessageBox.Show($"🎟️ Đã lưu và áp dụng voucher '{voucher.Code}' thành công!", "Áp mã thành công", MessageBoxButton.OK, MessageBoxImage.Information);
+                MessageBox.Show($"🎟️ Đã áp dụng voucher '{voucher.Code}' thành công!", "Áp mã thành công", MessageBoxButton.OK, MessageBoxImage.Information);
             }
             catch (Exception ex)
             {
@@ -443,11 +571,12 @@ namespace BookStoreManagementSystem
                 using var context = new BookStoreDbContext();
                 int userId = SessionManager.CurrentUser.UserId;
 
-                // Kiểm tra tồn kho
-                foreach (var item in _cartItems)
+                // Kiểm tra tồn kho (gộp theo BookId)
+                foreach (var group in _cartItems.GroupBy(i => i.BookId))
                 {
-                    var dbBook = context.Books.FirstOrDefault(b => b.BookId == item.BookId);
-                    if (dbBook == null || dbBook.StockQuantity < item.Quantity)
+                    var dbBook = context.Books.FirstOrDefault(b => b.BookId == group.Key);
+                    int requiredQty = group.Sum(x => x.Quantity);
+                    if (dbBook == null || dbBook.StockQuantity < requiredQty)
                     {
                         MessageBox.Show("Hiện chúng tôi chưa thể cung cấp đủ số lượng bạn yêu cầu", "Thông báo", MessageBoxButton.OK, MessageBoxImage.Warning);
                         return;
@@ -462,82 +591,163 @@ namespace BookStoreManagementSystem
                 UserVoucher? appliedUserVoucher = null;
                 if (!string.IsNullOrEmpty(code))
                 {
-                    appliedVoucher = context.Vouchers.FirstOrDefault(v => v.Code == code);
-                    appliedUserVoucher = appliedVoucher == null
-                        ? null
-                        : context.UserVouchers.FirstOrDefault(uv => uv.UserId == userId && uv.VoucherId == appliedVoucher.VoucherId);
-
-                    var now = DateTime.UtcNow;
-                    if (appliedVoucher == null || appliedUserVoucher == null || !appliedVoucher.IsActive ||
-                        appliedVoucher.StartAt > now || appliedVoucher.ExpiryAt < now ||
-                        appliedUserVoucher.UsageCount >= appliedVoucher.MaxUsagePerUser)
+                    if (TryResolveValidUserVoucher(context, userId, code, out appliedVoucher, out appliedUserVoucher, out _))
+                    {
+                        discount = CalculateVoucherDiscount(appliedVoucher!, subtotal, shipping);
+                    }
+                    else
                     {
                         appliedVoucher = null;
                         appliedUserVoucher = null;
                         _appliedVoucher = string.Empty;
                         code = string.Empty;
                     }
-                    else
-                    {
-                        discount = CalculateVoucherDiscount(appliedVoucher, subtotal, shipping);
-                    }
                 }
 
                 decimal finalTotal = Math.Max(0m, subtotal + shipping - discount);
-                bool hasRental = _cartItems.Any(i => i.OrderType == "Thuê");
-                int maxRentalDays = hasRental ? _cartItems.Where(i => i.OrderType == "Thuê").Max(i => i.RentalDays) : 0;
+                var buyItems = _cartItems.Where(i => i.OrderType != "Thuê").ToList();
+                var rentItems = _cartItems.Where(i => i.OrderType == "Thuê").ToList();
+                bool hasBuy = buyItems.Any();
+                bool hasRental = rentItems.Any();
 
                 var paymentMethod = (cbPaymentMethod.SelectedItem as ComboBoxItem)?.Content?.ToString() ?? "Tiền mặt khi nhận hàng (COD)";
                 bool isOnlinePaid = !paymentMethod.Contains("COD", StringComparison.OrdinalIgnoreCase);
+                string payStatus = isOnlinePaid ? "Paid" : "Unpaid";
 
-                string fullShippingAddress = address;
-                if (hasRental)
+                var createdOrdersInfo = new List<string>();
+                string primaryOrderCode = string.Empty;
+                string invoiceStatusText = string.Empty;
+
+                if (hasBuy && hasRental)
                 {
-                    fullShippingAddress = $"[THUÊ {maxRentalDays} NGÀY - Hạn trả: {DateTime.Now.AddDays(maxRentalDays):dd/MM/yyyy}] {address}";
+                    decimal buyGross = buyItems.Sum(i => i.SubTotal) + shipping;
+                    decimal rentGross = rentItems.Sum(i => i.SubTotal);
+                    decimal totalGross = buyGross + rentGross;
+                    decimal buyDiscount = totalGross > 0
+                        ? Math.Min(buyGross, Math.Round(discount * buyGross / totalGross, 0))
+                        : 0m;
+                    decimal rentDiscount = Math.Min(rentGross, Math.Max(0m, discount - buyDiscount));
+
+                    string buyAddress = string.IsNullOrEmpty(note) ? address : $"{address} (Ghi chú: {note})";
+                    var buyOrder = new Order
+                    {
+                        UserId = userId,
+                        TotalAmount = Math.Max(0m, buyGross - buyDiscount),
+                        OrderStatus = "Pending",
+                        ShippingAddress = OrderViewModel.SafeTruncate(buyAddress, 255),
+                        RecipientPhone = OrderViewModel.SafeTruncate(phone, 20),
+                        PaymentMethod = OrderViewModel.SafeTruncate(paymentMethod, 50),
+                        PaymentStatus = payStatus,
+                        CreatedAt = DateTime.UtcNow
+                    };
+                    context.Orders.Add(buyOrder);
+                    context.SaveChanges();
+
+                    foreach (var item in buyItems)
+                    {
+                        context.OrderItems.Add(new OrderItem
+                        {
+                            OrderId = buyOrder.OrderId,
+                            BookId = item.BookId,
+                            Quantity = item.Quantity,
+                            UnitPrice = item.UnitPrice
+                        });
+                        var dbBook = context.Books.FirstOrDefault(b => b.BookId == item.BookId);
+                        if (dbBook != null) dbBook.StockQuantity = Math.Max(0, dbBook.StockQuantity - item.Quantity);
+                    }
+
+                    int maxRentalDays = rentItems.Max(i => i.RentalDays);
+                    string rentAddr = $"[THUÊ {maxRentalDays} NGÀY - Hạn trả: {DateTime.Now.AddDays(maxRentalDays):dd/MM/yyyy}] {address}";
+                    if (!string.IsNullOrEmpty(note)) rentAddr += $" (Ghi chú: {note})";
+                    string shortRentMethod = paymentMethod.Contains("COD", StringComparison.OrdinalIgnoreCase)
+                        ? $"COD - Thuê sách ({maxRentalDays} ngày)"
+                        : $"Online - Thuê sách ({maxRentalDays} ngày)";
+
+                    var rentOrder = new Order
+                    {
+                        UserId = userId,
+                        TotalAmount = Math.Max(0m, rentGross - rentDiscount),
+                        OrderStatus = "Renting",
+                        ShippingAddress = OrderViewModel.SafeTruncate(rentAddr, 255),
+                        RecipientPhone = OrderViewModel.SafeTruncate(phone, 20),
+                        PaymentMethod = OrderViewModel.SafeTruncate(shortRentMethod, 50),
+                        PaymentStatus = payStatus,
+                        CreatedAt = DateTime.UtcNow
+                    };
+                    context.Orders.Add(rentOrder);
+                    context.SaveChanges();
+
+                    foreach (var item in rentItems)
+                    {
+                        context.OrderItems.Add(new OrderItem
+                        {
+                            OrderId = rentOrder.OrderId,
+                            BookId = item.BookId,
+                            Quantity = item.Quantity,
+                            UnitPrice = item.UnitPrice
+                        });
+                        var dbBook = context.Books.FirstOrDefault(b => b.BookId == item.BookId);
+                        if (dbBook != null) dbBook.StockQuantity = Math.Max(0, dbBook.StockQuantity - item.Quantity);
+                    }
+
+                    primaryOrderCode = $"ORD-{buyOrder.OrderId:D4}_ORD-{rentOrder.OrderId:D4}";
+                    createdOrdersInfo.Add($"#ORD-{buyOrder.OrderId:D4} (Đơn Mua)");
+                    createdOrdersInfo.Add($"#ORD-{rentOrder.OrderId:D4} (Đơn Thuê)");
+                    invoiceStatusText = $"Tách 2 đơn: #{buyOrder.OrderId:D4} (Chờ xác nhận) & #{rentOrder.OrderId:D4} (Đang thuê)";
                 }
-                if (!string.IsNullOrEmpty(note))
+                else
                 {
-                    fullShippingAddress += $" (Ghi chú: {note})";
+                    int maxRentalDays = hasRental ? rentItems.Max(i => i.RentalDays) : 0;
+                    string fullShippingAddress = hasRental
+                        ? $"[THUÊ {maxRentalDays} NGÀY - Hạn trả: {DateTime.Now.AddDays(maxRentalDays):dd/MM/yyyy}] {address}"
+                        : address;
+                    if (!string.IsNullOrEmpty(note))
+                    {
+                        fullShippingAddress += $" (Ghi chú: {note})";
+                    }
+
+                    var newOrder = new Order
+                    {
+                        UserId = userId,
+                        TotalAmount = finalTotal,
+                        OrderStatus = hasRental ? "Renting" : "Pending",
+                        ShippingAddress = OrderViewModel.SafeTruncate(fullShippingAddress, 255),
+                        RecipientPhone = OrderViewModel.SafeTruncate(phone, 20),
+                        PaymentMethod = OrderViewModel.SafeTruncate(paymentMethod, 50),
+                        PaymentStatus = payStatus,
+                        CreatedAt = DateTime.UtcNow
+                    };
+
+                    context.Orders.Add(newOrder);
+                    context.SaveChanges();
+
+                    foreach (var item in _cartItems)
+                    {
+                        context.OrderItems.Add(new OrderItem
+                        {
+                            OrderId = newOrder.OrderId,
+                            BookId = item.BookId,
+                            Quantity = item.Quantity,
+                            UnitPrice = item.UnitPrice
+                        });
+
+                        var dbBook = context.Books.FirstOrDefault(b => b.BookId == item.BookId);
+                        if (dbBook != null)
+                        {
+                            dbBook.StockQuantity = Math.Max(0, dbBook.StockQuantity - item.Quantity);
+                        }
+                    }
+
+                    primaryOrderCode = $"ORD-{newOrder.OrderId:D4}";
+                    createdOrdersInfo.Add($"#{primaryOrderCode}");
+                    invoiceStatusText = $"Mã đơn hàng: #{primaryOrderCode} • Trạng thái: {(hasRental ? "Đang thuê sách" : "Chờ xác nhận")}";
                 }
-
-                var newOrder = new Order
-                {
-                    UserId = userId,
-                    TotalAmount = finalTotal,
-                    OrderStatus = hasRental ? "Renting" : "Pending",
-                    ShippingAddress = fullShippingAddress,
-                    RecipientPhone = phone,
-                    PaymentMethod = paymentMethod,
-                    PaymentStatus = isOnlinePaid ? "Paid" : "Unpaid",
-                    CreatedAt = DateTime.UtcNow
-                };
-
-                context.Orders.Add(newOrder);
-                context.SaveChanges();
 
                 if (appliedVoucher != null && appliedUserVoucher != null)
                 {
                     appliedUserVoucher.UsageCount++;
                     appliedUserVoucher.LastUsedAt = DateTime.UtcNow;
                     appliedVoucher.UsedCount++;
-                    context.SaveChanges();
-                }
-
-                foreach (var item in _cartItems)
-                {
-                    context.OrderItems.Add(new OrderItem
-                    {
-                        OrderId = newOrder.OrderId,
-                        BookId = item.BookId,
-                        Quantity = item.Quantity,
-                        UnitPrice = item.UnitPrice
-                    });
-
-                    var dbBook = context.Books.FirstOrDefault(b => b.BookId == item.BookId);
-                    if (dbBook != null)
-                    {
-                        dbBook.StockQuantity = Math.Max(0, dbBook.StockQuantity - item.Quantity);
-                    }
                 }
 
                 // Xóa giỏ hàng trong DB
@@ -548,17 +758,18 @@ namespace BookStoreManagementSystem
                 }
 
                 context.SaveChanges();
+                SessionManager.ClearCartRentalDays(userId);
 
                 // Tạo nội dung hóa đơn điện tử
-                _lastOrderCode = $"ORD-{newOrder.OrderId:D4}";
+                _lastOrderCode = primaryOrderCode;
                 var sb = new StringBuilder();
                 sb.AppendLine("================================================");
-                sb.AppendLine($"        HÓA ĐƠN ĐIỆN TỬ BOOKSTORE (#{_lastOrderCode})");
+                sb.AppendLine($"        HÓA ĐƠN ĐIỆN TỬ BOOKSTORE ({string.Join(" & ", createdOrdersInfo)})");
                 sb.AppendLine("================================================");
                 sb.AppendLine($"Ngày lập:       {DateTime.Now:dd/MM/yyyy HH:mm}");
                 sb.AppendLine($"Khách hàng:     {recipient} ({phone})");
-                sb.AppendLine($"Địa chỉ nhận:   {fullShippingAddress}");
-                sb.AppendLine($"Thanh toán:     {paymentMethod} ({newOrder.PaymentStatus})");
+                sb.AppendLine($"Địa chỉ nhận:   {address}");
+                sb.AppendLine($"Thanh toán:     {paymentMethod} ({payStatus})");
                 sb.AppendLine("------------------------------------------------");
                 foreach (var item in _cartItems)
                 {
@@ -573,12 +784,14 @@ namespace BookStoreManagementSystem
                 sb.AppendLine("================================================");
 
                 _lastInvoiceText = sb.ToString();
-                txtInvoiceOrderCode.Text = $"Mã đơn hàng: #{_lastOrderCode} • Trạng thái: {(hasRental ? "Đang thuê sách" : "Chờ xác nhận")}";
+                txtInvoiceOrderCode.Text = invoiceStatusText;
                 txtInvoiceContent.Text = _lastInvoiceText;
 
                 _cartItems.Clear();
                 _appliedVoucher = string.Empty;
                 txtVoucherCode.Text = string.Empty;
+                LoadQuickVouchers(context);
+                LoadSavedVouchers(context);
                 RecalculateSummary();
 
                 gridInvoiceModal.Visibility = Visibility.Visible;

@@ -164,13 +164,7 @@ namespace BookStoreManagementSystem
 
         private static decimal CalculateRentalPrice(decimal coverPrice, int rentalDays)
         {
-            decimal rate = rentalDays switch
-            {
-                14 => 0.25m,
-                30 => 0.40m,
-                _ => 0.15m
-            };
-            return Math.Max(10000m, Math.Round(coverPrice * rate / 1000m, 0) * 1000m);
+            return BookCardViewModel.CalculateRentalPrice(coverPrice, rentalDays);
         }
 
         private void cbDefaultRentalDays_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -210,6 +204,18 @@ namespace BookStoreManagementSystem
                 return;
             }
 
+            if (orderType == "Mua" && !book.IsForSale)
+            {
+                MessageBox.Show($"Sách '{book.Title}' chỉ áp dụng hình thức Cho thuê!", "Không hợp lệ", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+
+            if (orderType == "Thuê" && !book.IsForRent)
+            {
+                MessageBox.Show($"Sách '{book.Title}' chỉ áp dụng hình thức Bán sở hữu!", "Không hợp lệ", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+
             int currentBookTotalInOrder = _selectedItems.Where(x => x.BookId == book.BookId).Sum(x => x.Quantity);
             if (currentBookTotalInOrder >= book.StockQuantity)
             {
@@ -241,6 +247,7 @@ namespace BookStoreManagementSystem
                     Quantity = 1,
                     OrderType = orderType,
                     RentalDays = orderType == "Thuê" ? rentalDays : 0,
+                    IsForRent = book.IsForRent,
                     CoverImage = book.CoverImage
                 });
             }
@@ -252,28 +259,26 @@ namespace BookStoreManagementSystem
         {
             if (sender is Button btn && btn.Tag is CartItemViewModel item)
             {
-                if (item.OrderType == "Mua")
+                if (!item.IsForRent)
                 {
-                    item.OrderType = "Thuê";
-                    item.RentalDays = 7;
-                    item.UnitPrice = CalculateRentalPrice(item.OriginalBookPrice, 7);
+                    MessageBox.Show($"Sách '{item.Title}' thuộc loại Bán sở hữu, không hỗ trợ chuyển sang Thuê!", "Không thể đổi hình thức", MessageBoxButton.OK, MessageBoxImage.Information);
+                    return;
                 }
-                else if (item.RentalDays == 7)
+
+                item.OrderType = "Thuê";
+                if (item.RentalDays == 7)
                 {
                     item.RentalDays = 14;
-                    item.UnitPrice = CalculateRentalPrice(item.OriginalBookPrice, 14);
                 }
                 else if (item.RentalDays == 14)
                 {
                     item.RentalDays = 30;
-                    item.UnitPrice = CalculateRentalPrice(item.OriginalBookPrice, 30);
                 }
                 else
                 {
-                    item.OrderType = "Mua";
-                    item.RentalDays = 0;
-                    item.UnitPrice = item.OriginalBookPrice;
+                    item.RentalDays = 7;
                 }
+                item.UnitPrice = CalculateRentalPrice(item.OriginalBookPrice, item.RentalDays);
 
                 RefreshSelectedItemsGrid();
             }
@@ -540,73 +545,172 @@ namespace BookStoreManagementSystem
             try
             {
                 using var context = new BookStoreDbContext();
+                foreach (var group in _selectedItems.GroupBy(i => i.BookId))
+                {
+                    var dbBook = context.Books.FirstOrDefault(b => b.BookId == group.Key);
+                    int requiredQty = group.Sum(x => x.Quantity);
+                    if (dbBook == null || dbBook.StockQuantity < requiredQty)
+                    {
+                        MessageBox.Show($"Sách '{dbBook?.Title ?? ("#" + group.Key)}' chỉ còn {dbBook?.StockQuantity ?? 0} cuốn trong kho, không đủ cho đơn hàng!", "Không đủ tồn kho", MessageBoxButton.OK, MessageBoxImage.Warning);
+                        LoadPosDataFromDatabase();
+                        return;
+                    }
+                }
+
                 int targetUserId = isExistingUser && selectedUserOption != null
                     ? selectedUserOption.UserId
                     : EnsureWalkInCustomerUserId(context);
 
-                var addressParts = new List<string>();
-                if (!isExistingUser)
-                {
-                    addressParts.Add($"[Khách lẻ: {customerName}]");
-                }
-                if (hasRentalItems)
-                {
-                    addressParts.Add($"[THUÊ {maxRentDays} NGÀY - Hạn trả: {DateTime.Now.AddDays(maxRentDays):dd/MM/yyyy}]");
-                }
-                if (discount > 0)
-                {
-                    addressParts.Add($"[Giảm: {discount:N0}đ]");
-                }
-                addressParts.Add(rawAddress);
+                string posPaymentMethod = paymentMethod.Contains("tại quầy", StringComparison.OrdinalIgnoreCase) || paymentMethod.Contains("POS", StringComparison.OrdinalIgnoreCase)
+                    ? paymentMethod
+                    : $"{paymentMethod} (POS)";
+                posPaymentMethod = OrderViewModel.SafeTruncate(posPaymentMethod, 50);
 
-                string finalShippingAddress = string.Join(" ", addressParts);
-                if (finalShippingAddress.Length > 250)
-                {
-                    finalShippingAddress = finalShippingAddress.Substring(0, 250);
-                }
+                var buyItems = _selectedItems.Where(x => x.OrderType != "Thuê").ToList();
+                var rentItems = _selectedItems.Where(x => x.OrderType == "Thuê").ToList();
 
-                var newOrder = new Order
-                {
-                    UserId = targetUserId,
-                    TotalAmount = finalTotal,
-                    OrderStatus = orderStatus,
-                    ShippingAddress = finalShippingAddress,
-                    RecipientPhone = phone.Length > 20 ? phone.Substring(0, 20) : phone,
-                    PaymentMethod = paymentMethod.Length > 50 ? paymentMethod.Substring(0, 50) : paymentMethod,
-                    PaymentStatus = paymentStatus,
-                    CreatedAt = DateTime.UtcNow
-                };
+                int primaryOrderId;
+                string primaryAddress;
+                string primaryOrderStatus;
+                var createdOrderLabels = new List<string>();
 
-                context.Orders.Add(newOrder);
-                context.SaveChanges();
-
-                foreach (var item in _selectedItems)
+                if (buyItems.Any() && rentItems.Any())
                 {
-                    context.OrderItems.Add(new OrderItem
+                    decimal buySub = buyItems.Sum(x => x.SubTotal);
+                    decimal rentSub = rentItems.Sum(x => x.SubTotal);
+                    decimal buyDisc = subTotal > 0 ? Math.Min(buySub, Math.Round(discount * buySub / subTotal, 0)) : 0m;
+                    decimal rentDisc = Math.Min(rentSub, Math.Max(0m, discount - buyDisc));
+
+                    var buyParts = new List<string>();
+                    if (!isExistingUser) buyParts.Add($"[Khách lẻ: {customerName}]");
+                    if (buyDisc > 0) buyParts.Add($"[Giảm: {buyDisc:N0}đ]");
+                    buyParts.Add(rawAddress);
+                    string buyAddress = OrderViewModel.SafeTruncate(string.Join(" ", buyParts), 255);
+                    string buyStatus = selectedStatusTag == "Auto" ? (paymentStatus == "Paid" ? "Completed" : "Pending") : selectedStatusTag;
+
+                    var buyOrder = new Order
                     {
-                        OrderId = newOrder.OrderId,
-                        BookId = item.BookId,
-                        Quantity = item.Quantity,
-                        UnitPrice = item.UnitPrice
-                    });
+                        UserId = targetUserId,
+                        TotalAmount = Math.Max(0m, buySub - buyDisc),
+                        OrderStatus = buyStatus,
+                        ShippingAddress = buyAddress,
+                        RecipientPhone = OrderViewModel.SafeTruncate(phone, 20),
+                        PaymentMethod = posPaymentMethod,
+                        PaymentStatus = paymentStatus,
+                        CreatedAt = DateTime.UtcNow
+                    };
+                    context.Orders.Add(buyOrder);
+                    context.SaveChanges();
 
-                    var dbBook = context.Books.FirstOrDefault(b => b.BookId == item.BookId);
-                    if (dbBook != null)
+                    foreach (var item in buyItems)
                     {
-                        dbBook.StockQuantity = Math.Max(0, dbBook.StockQuantity - item.Quantity);
+                        context.OrderItems.Add(new OrderItem { OrderId = buyOrder.OrderId, BookId = item.BookId, Quantity = item.Quantity, UnitPrice = item.UnitPrice });
+                        var dbBook = context.Books.FirstOrDefault(b => b.BookId == item.BookId);
+                        if (dbBook != null) dbBook.StockQuantity = Math.Max(0, dbBook.StockQuantity - item.Quantity);
                     }
-                }
 
-                context.SaveChanges();
+                    var rentParts = new List<string>();
+                    if (!isExistingUser) rentParts.Add($"[Khách lẻ: {customerName}]");
+                    rentParts.Add($"[THUÊ {maxRentDays} NGÀY - Hạn trả: {DateTime.Now.AddDays(maxRentDays):dd/MM/yyyy}]");
+                    if (rentDisc > 0) rentParts.Add($"[Giảm: {rentDisc:N0}đ]");
+                    rentParts.Add(rawAddress);
+                    string rentAddress = OrderViewModel.SafeTruncate(string.Join(" ", rentParts), 255);
+                    string rentStatus = selectedStatusTag == "Auto" ? "Renting" : selectedStatusTag;
+
+                    var rentOrder = new Order
+                    {
+                        UserId = targetUserId,
+                        TotalAmount = Math.Max(0m, rentSub - rentDisc),
+                        OrderStatus = rentStatus,
+                        ShippingAddress = rentAddress,
+                        RecipientPhone = OrderViewModel.SafeTruncate(phone, 20),
+                        PaymentMethod = posPaymentMethod,
+                        PaymentStatus = paymentStatus,
+                        CreatedAt = DateTime.UtcNow
+                    };
+                    context.Orders.Add(rentOrder);
+                    context.SaveChanges();
+
+                    foreach (var item in rentItems)
+                    {
+                        context.OrderItems.Add(new OrderItem { OrderId = rentOrder.OrderId, BookId = item.BookId, Quantity = item.Quantity, UnitPrice = item.UnitPrice });
+                        var dbBook = context.Books.FirstOrDefault(b => b.BookId == item.BookId);
+                        if (dbBook != null) dbBook.StockQuantity = Math.Max(0, dbBook.StockQuantity - item.Quantity);
+                    }
+
+                    context.SaveChanges();
+                    primaryOrderId = buyOrder.OrderId;
+                    primaryAddress = buyAddress;
+                    primaryOrderStatus = $"{buyStatus} & {rentStatus}";
+                    createdOrderLabels.Add($"#ORD-{buyOrder.OrderId:D4} (Mua)");
+                    createdOrderLabels.Add($"#ORD-{rentOrder.OrderId:D4} (Thuê)");
+                }
+                else
+                {
+                    var addressParts = new List<string>();
+                    if (!isExistingUser)
+                    {
+                        addressParts.Add($"[Khách lẻ: {customerName}]");
+                    }
+                    if (hasRentalItems)
+                    {
+                        addressParts.Add($"[THUÊ {maxRentDays} NGÀY - Hạn trả: {DateTime.Now.AddDays(maxRentDays):dd/MM/yyyy}]");
+                    }
+                    if (discount > 0)
+                    {
+                        addressParts.Add($"[Giảm: {discount:N0}đ]");
+                    }
+                    addressParts.Add(rawAddress);
+
+                    string finalShippingAddress = OrderViewModel.SafeTruncate(string.Join(" ", addressParts), 255);
+
+                    var newOrder = new Order
+                    {
+                        UserId = targetUserId,
+                        TotalAmount = finalTotal,
+                        OrderStatus = orderStatus,
+                        ShippingAddress = finalShippingAddress,
+                        RecipientPhone = OrderViewModel.SafeTruncate(phone, 20),
+                        PaymentMethod = posPaymentMethod,
+                        PaymentStatus = paymentStatus,
+                        CreatedAt = DateTime.UtcNow
+                    };
+
+                    context.Orders.Add(newOrder);
+                    context.SaveChanges();
+
+                    foreach (var item in _selectedItems)
+                    {
+                        context.OrderItems.Add(new OrderItem
+                        {
+                            OrderId = newOrder.OrderId,
+                            BookId = item.BookId,
+                            Quantity = item.Quantity,
+                            UnitPrice = item.UnitPrice
+                        });
+
+                        var dbBook = context.Books.FirstOrDefault(b => b.BookId == item.BookId);
+                        if (dbBook != null)
+                        {
+                            dbBook.StockQuantity = Math.Max(0, dbBook.StockQuantity - item.Quantity);
+                        }
+                    }
+
+                    context.SaveChanges();
+                    primaryOrderId = newOrder.OrderId;
+                    primaryAddress = finalShippingAddress;
+                    primaryOrderStatus = orderStatus;
+                    createdOrderLabels.Add($"#ORD-{newOrder.OrderId:D4}");
+                }
 
                 OrderCreated = true;
-                CreatedOrderId = newOrder.OrderId;
+                CreatedOrderId = primaryOrderId;
 
                 var printConfirm = MessageBox.Show(
-                    $"🎉 Đã tạo đơn hàng #ORD-{newOrder.OrderId:D4} thành công!\n\n" +
+                    $"🎉 Đã tạo đơn hàng {string.Join(" & ", createdOrderLabels)} thành công!\n\n" +
                     $"• Khách hàng: {customerName}\n" +
-                    $"• Tổng tiền: {finalTotal:N0} đ ({paymentMethod} - {paymentStatus})\n" +
-                    $"• Trạng thái: {orderStatus}\n\n" +
+                    $"• Tổng tiền: {finalTotal:N0} đ ({posPaymentMethod} - {paymentStatus})\n" +
+                    $"• Trạng thái: {primaryOrderStatus}\n\n" +
                     $"Bạn có muốn xuất hóa đơn (.txt) cho đơn hàng này ngay không?",
                     "Tạo đơn thành công",
                     MessageBoxButton.YesNo,
@@ -614,7 +718,7 @@ namespace BookStoreManagementSystem
 
                 if (printConfirm == MessageBoxResult.Yes)
                 {
-                    ExportOrderInvoiceTxt(newOrder.OrderId, customerName, phone, finalShippingAddress, paymentMethod, paymentStatus, orderStatus, subTotal, discount, finalTotal);
+                    ExportOrderInvoiceTxt(primaryOrderId, customerName, phone, primaryAddress, posPaymentMethod, paymentStatus, primaryOrderStatus, subTotal, discount, finalTotal);
                 }
 
                 DialogResult = true;

@@ -17,5 +17,6 @@ public class VoucherAdminViewModel
     public int UsedCount { get; set; }
     public bool IsActive { get; set; }
     public string DiscountDisplay => DiscountType == "Percent" ? $"{DiscountValue:N0}%" : $"{DiscountValue:N0} đ";
+    public string QuickLabel => DiscountType == "Percent" ? $"{Code} (-{DiscountValue:N0}%)" : $"{Code} (-{DiscountValue:N0}đ)";
     public string QuantityDisplay => $"{SavedCount} / {TotalQuantity}";
 }
