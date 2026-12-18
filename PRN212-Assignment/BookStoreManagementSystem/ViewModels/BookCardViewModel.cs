@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -47,14 +48,26 @@ namespace BookStoreManagementSystem.ViewModels
         public string StockBadgeColor => IsInStock ? "#DCFCE7" : "#FEE2E2";
         public string StockTextColor => IsInStock ? "#15803D" : "#DC2626";
         public string? Description { get; set; }
+        public string DescriptionDisplay => string.IsNullOrWhiteSpace(Description)
+            ? "Tác phẩm giá trị cung cấp nhiều kiến thức và góc nhìn sâu sắc cho người đọc."
+            : Description;
         public string BookStatus { get; set; } = "Bán";
 
         public bool IsForRent => string.Equals(BookStatus, "Cho thuê", StringComparison.OrdinalIgnoreCase);
         public bool IsForSale => !IsForRent;
+        public bool CanBuy => IsInStock && IsForSale;
+        public bool CanRent => IsInStock && IsForRent;
 
-        public decimal RentalPrice7Days => Math.Max(10000m, Math.Round(Price * 0.15m / 1000m, 0) * 1000m);
-        public decimal RentalPrice14Days => Math.Max(18000m, Math.Round(Price * 0.25m / 1000m, 0) * 1000m);
-        public decimal RentalPrice30Days => Math.Max(30000m, Math.Round(Price * 0.40m / 1000m, 0) * 1000m);
+        public static decimal CalculateRentalPrice(decimal coverPrice, int rentalDays) => rentalDays switch
+        {
+            14 => Math.Max(18000m, Math.Round(coverPrice * 0.25m / 1000m, 0) * 1000m),
+            30 => Math.Max(30000m, Math.Round(coverPrice * 0.40m / 1000m, 0) * 1000m),
+            _ => Math.Max(10000m, Math.Round(coverPrice * 0.15m / 1000m, 0) * 1000m)
+        };
+
+        public decimal RentalPrice7Days => CalculateRentalPrice(Price, 7);
+        public decimal RentalPrice14Days => CalculateRentalPrice(Price, 14);
+        public decimal RentalPrice30Days => CalculateRentalPrice(Price, 30);
         public string FormattedRental7Days => $"{RentalPrice7Days:N0} đ";
         public string FormattedCreatedAt => CreatedAt == default ? "—" : CreatedAt.ToLocalTime().ToString("dd/MM/yyyy");
 
@@ -127,9 +140,7 @@ namespace BookStoreManagementSystem.ViewModels
                 Isbn = b.Isbn,
                 Price = b.Price,
                 StockQuantity = b.StockQuantity,
-                Description = string.IsNullOrWhiteSpace(b.Description)
-                    ? "Tác phẩm giá trị cung cấp nhiều kiến thức và góc nhìn sâu sắc cho người đọc."
-                    : b.Description,
+                Description = b.Description,
                 BookStatus = string.IsNullOrWhiteSpace(b.BookStatus) ? "Bán" : b.BookStatus,
                 RawCoverImage = coverItem?.ImageData,
                 CoverImage = coverItem?.ImageSource,
@@ -526,14 +537,37 @@ namespace BookStoreManagementSystem.ViewModels
         public decimal TotalAmount { get; set; }
         public string FormattedTotalAmount => TotalAmount.ToString("N0") + " đ";
         public decimal ItemsSubtotal => Items.Sum(item => item.SubTotal);
-        public decimal ShippingFee => Items.Count == 0
+        private decimal BaseShippingFee =>
+            Items.Count == 0
             || PaymentMethod.Contains("tại quầy", StringComparison.OrdinalIgnoreCase)
+            || PaymentMethod.Contains("POS", StringComparison.OrdinalIgnoreCase)
             || PaymentMethod.Contains("Thuê sách", StringComparison.OrdinalIgnoreCase)
+            || ShippingAddress.StartsWith("[Khách lẻ:", StringComparison.OrdinalIgnoreCase)
+            || (string.Equals(PaymentMethod.Trim(), "COD", StringComparison.OrdinalIgnoreCase) && TotalAmount <= ItemsSubtotal)
             ? 0m
             : 25000m;
-        public decimal DiscountAmount => Math.Max(0m, ItemsSubtotal + ShippingFee - TotalAmount);
+        public decimal ShippingFee => BaseShippingFee;
+        public decimal ExtensionFee
+        {
+            get
+            {
+                var m = Regex.Match(ShippingAddress ?? string.Empty, @"\[Phí GH:\s*(\d+)đ\]");
+                if (m.Success && decimal.TryParse(m.Groups[1].Value, out decimal fee))
+                {
+                    return fee;
+                }
+                if (IsRentalOrder && TotalAmount > ItemsSubtotal + BaseShippingFee)
+                {
+                    return TotalAmount - (ItemsSubtotal + BaseShippingFee);
+                }
+                return 0m;
+            }
+        }
+        public decimal DiscountAmount => Math.Max(0m, ItemsSubtotal + ShippingFee + ExtensionFee - TotalAmount);
         public string FormattedItemsSubtotal => ItemsSubtotal.ToString("N0") + " đ";
-        public string FormattedShippingFee => ShippingFee.ToString("N0") + " đ";
+        public string FormattedShippingFee => ExtensionFee > 0
+            ? $"{ShippingFee:N0} đ (+{ExtensionFee:N0} đ gia hạn)"
+            : $"{ShippingFee:N0} đ";
         public string FormattedDiscountAmount => $"-{DiscountAmount:N0} đ";
         public string OrderStatus { get; set; } = string.Empty;
         public string PaymentMethod { get; set; } = string.Empty;
@@ -592,17 +626,81 @@ namespace BookStoreManagementSystem.ViewModels
             _ => "#64748B"
         };
 
-        public bool CanCancel =>
-            string.Equals(OrderStatus, "Pending", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(OrderStatus, "Processing", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(OrderStatus, "Renting", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(OrderStatus, "Đang thuê", StringComparison.OrdinalIgnoreCase);
+        public bool CanCancel => IsPendingCancelable(OrderStatus);
 
         public bool CanReturnBook =>
             string.Equals(OrderStatus, "Renting", StringComparison.OrdinalIgnoreCase) ||
             string.Equals(OrderStatus, "Đang thuê", StringComparison.OrdinalIgnoreCase) ||
             string.Equals(OrderStatus, "Overdue", StringComparison.OrdinalIgnoreCase) ||
             string.Equals(OrderStatus, "Quá hạn", StringComparison.OrdinalIgnoreCase);
+
+        public static bool IsPendingCancelable(string? status) =>
+            string.Equals(status, "Pending", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(status, "Chờ xác nhận", StringComparison.OrdinalIgnoreCase);
+
+        public static bool IsFinalOrderStatus(string? status) =>
+            string.Equals(status, "Cancelled", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(status, "Returned", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(status, "Completed", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(status, "Đã hủy", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(status, "Đã trả", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(status, "Đã trả sách", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(status, "Hoàn thành", StringComparison.OrdinalIgnoreCase);
+
+        public static string SafeTruncate(string? value, int maxLength)
+        {
+            if (string.IsNullOrEmpty(value)) return string.Empty;
+            return value.Length <= maxLength ? value : value.Substring(0, maxLength);
+        }
+
+        public static string BuildExtendedRentalShippingAddress(string? currentAddress, int extraDays, decimal addedFee, out DateTime newDueDate)
+        {
+            string addr = currentAddress ?? string.Empty;
+            var rentTagRegex = new Regex(@"\[THUÊ\s+(\d+)\s+NGÀY\s*-\s*Hạn trả:\s*(\d{2}/\d{2}/\d{4})\]");
+            var feeTagRegex = new Regex(@"\s*\[Phí GH:\s*(\d+)đ\]");
+
+            int parsedDays = 7;
+            DateTime? parsedDate = null;
+            var rentMatch = rentTagRegex.Match(addr);
+            if (rentMatch.Success)
+            {
+                if (int.TryParse(rentMatch.Groups[1].Value, out int d) && d > 0)
+                    parsedDays = d;
+                if (DateTime.TryParseExact(rentMatch.Groups[2].Value, "dd/MM/yyyy", CultureInfo.InvariantCulture, DateTimeStyles.None, out DateTime dt))
+                    parsedDate = dt;
+            }
+
+            DateTime baseDate = (parsedDate.HasValue && parsedDate.Value.Date > DateTime.Today)
+                ? parsedDate.Value.Date
+                : DateTime.Today;
+            newDueDate = baseDate.AddDays(extraDays);
+            int newTotalDays = parsedDays + extraDays;
+
+            long oldExtFee = 0;
+            var feeMatch = feeTagRegex.Match(addr);
+            if (feeMatch.Success && long.TryParse(feeMatch.Groups[1].Value, out long parsedFee))
+            {
+                oldExtFee = parsedFee;
+            }
+            long newExtFee = oldExtFee + (long)addedFee;
+
+            addr = feeTagRegex.Replace(addr, string.Empty).Trim();
+            string newRentTag = $"[THUÊ {newTotalDays} NGÀY - Hạn trả: {newDueDate:dd/MM/yyyy}]";
+            string newFeeTag = $"[Phí GH: {newExtFee}đ]";
+
+            if (rentMatch.Success)
+            {
+                addr = rentTagRegex.Replace(addr, $"{newRentTag} {newFeeTag}", 1);
+            }
+            else
+            {
+                addr = string.IsNullOrWhiteSpace(addr)
+                    ? $"{newRentTag} {newFeeTag}"
+                    : $"{newRentTag} {newFeeTag} {addr}";
+            }
+
+            return SafeTruncate(addr, 255);
+        }
     }
 
     public class UserAdminViewModel

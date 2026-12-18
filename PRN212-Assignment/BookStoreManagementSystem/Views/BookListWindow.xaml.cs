@@ -37,7 +37,6 @@ namespace BookStoreManagementSystem
 
         private void BookListWindow_Loaded(object sender, RoutedEventArgs e)
         {
-            HomePage.EnsureRichSampleCatalogIfNeeded();
             UpdateUserHeaderUI();
             LoadAllBooksFromDatabase();
         }
@@ -483,7 +482,7 @@ namespace BookStoreManagementSystem
             txtDetailPublisher.Text = book.PublisherDisplay;
             txtDetailYear.Text = book.YearDisplay;
             txtDetailIsbn.Text = book.IsbnDisplay;
-            txtDetailDescription.Text = book.Description;
+            txtDetailDescription.Text = book.DescriptionDisplay;
 
             imgDetailCover.Source = _selectedGalleryImage?.ImageSource ?? book.CoverImage;
             txtDetailImageCount.Text = $"🖼️ Album ảnh ({book.GalleryImages.Count})";
@@ -605,66 +604,67 @@ namespace BookStoreManagementSystem
                 return;
             }
 
+            if (!SessionManager.RequireLogin(this)) return;
+            UpdateUserHeaderUI();
+
             try
             {
                 using var context = new BookStoreDbContext();
-                int? userId = SessionManager.CurrentUser?.UserId;
+                int userId = SessionManager.CurrentUser!.UserId;
 
-                if (!userId.HasValue)
+                var dbBook = context.Books.FirstOrDefault(b => b.BookId == book.BookId);
+                if (dbBook == null || dbBook.StockQuantity <= 0)
                 {
-                    var defaultCustomer = context.Users
-                        .Include(u => u.Role)
-                        .FirstOrDefault(u => u.RoleId == 1)
-                        ?? context.Users.Include(u => u.Role).FirstOrDefault();
-
-                    if (defaultCustomer != null)
-                    {
-                        SessionManager.CurrentUser = defaultCustomer;
-                        userId = defaultCustomer.UserId;
-                        UpdateUserHeaderUI();
-                    }
+                    MessageBox.Show($"Quyển sách '{book.Title}' hiện đã hết hàng trong kho!", "Hết hàng", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    LoadAllBooksFromDatabase();
+                    return;
                 }
 
-                if (userId.HasValue)
+                var cart = context.Carts
+                    .Include(c => c.CartItems)
+                    .FirstOrDefault(c => c.UserId == userId);
+
+                if (cart == null)
                 {
-                    var cart = context.Carts
-                        .Include(c => c.CartItems)
-                        .FirstOrDefault(c => c.UserId == userId.Value);
-
-                    if (cart == null)
+                    cart = new Cart
                     {
-                        cart = new Cart
-                        {
-                            UserId = userId.Value,
-                            CreatedAt = DateTime.UtcNow,
-                            UpdatedAt = DateTime.UtcNow
-                        };
-                        context.Carts.Add(cart);
-                        context.SaveChanges();
-                    }
-
-                    var existingItem = cart.CartItems.FirstOrDefault(ci => ci.BookId == book.BookId);
-                    if (existingItem != null)
-                    {
-                        if (existingItem.Quantity < book.StockQuantity)
-                        {
-                            existingItem.Quantity += 1;
-                        }
-                    }
-                    else
-                    {
-                        context.CartItems.Add(new CartItem
-                        {
-                            CartId = cart.CartId,
-                            BookId = book.BookId,
-                            Quantity = 1,
-                            AddedAt = DateTime.UtcNow
-                        });
-                    }
-
-                    cart.UpdatedAt = DateTime.UtcNow;
+                        UserId = userId,
+                        CreatedAt = DateTime.UtcNow,
+                        UpdatedAt = DateTime.UtcNow
+                    };
+                    context.Carts.Add(cart);
                     context.SaveChanges();
                 }
+
+                var existingItem = cart.CartItems.FirstOrDefault(ci => ci.BookId == book.BookId);
+                if (existingItem != null)
+                {
+                    if (existingItem.Quantity >= dbBook.StockQuantity)
+                    {
+                        MessageBox.Show($"Bạn đã có {existingItem.Quantity} cuốn '{book.Title}' trong giỏ hàng (đạt tối đa tồn kho hiện có).", "Giới hạn tồn kho", MessageBoxButton.OK, MessageBoxImage.Warning);
+                        return;
+                    }
+                    existingItem.Quantity += 1;
+                }
+                else
+                {
+                    context.CartItems.Add(new CartItem
+                    {
+                        CartId = cart.CartId,
+                        BookId = book.BookId,
+                        Quantity = 1,
+                        AddedAt = DateTime.UtcNow
+                    });
+                }
+
+                if (book.IsForRent)
+                {
+                    SessionManager.SetCartRentalDays(userId, book.BookId, SessionManager.GetCartRentalDays(userId, book.BookId, 7));
+                }
+
+                cart.UpdatedAt = DateTime.UtcNow;
+                context.SaveChanges();
+                UpdateUserHeaderUI();
 
                 var result = MessageBox.Show(
                     $"✅ Đã thêm sách '{book.Title}' vào giỏ hàng!\n\nBạn có muốn chuyển sang màn Giỏ Hàng & Thanh Toán (/cart/checkout) ngay không?",
@@ -695,6 +695,8 @@ namespace BookStoreManagementSystem
 
         private void btnOpenCart_Click(object sender, RoutedEventArgs e)
         {
+            if (!SessionManager.RequireLogin(this)) return;
+            UpdateUserHeaderUI();
             var cartWin = new CartCheckoutWindow();
             cartWin.Show();
             Close();

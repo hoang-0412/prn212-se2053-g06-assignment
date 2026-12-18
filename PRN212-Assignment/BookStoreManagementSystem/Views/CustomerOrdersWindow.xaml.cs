@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Controls;
 using BookStoreManagementSystem.Models;
@@ -26,31 +27,22 @@ namespace BookStoreManagementSystem
 
         private void CustomerOrdersWindow_Loaded(object sender, RoutedEventArgs e)
         {
-            EnsureUserSession();
+            if (!EnsureUserSession())
+            {
+                var home = new HomePage();
+                home.Show();
+                Close();
+                return;
+            }
             LoadOrdersFromDatabase();
             _isLoaded = true;
         }
 
-        private void EnsureUserSession()
+        private bool EnsureUserSession()
         {
-            if (SessionManager.CurrentUser == null)
-            {
-                try
-                {
-                    using var context = new BookStoreDbContext();
-                    var customer = context.Users.Include(u => u.Role).FirstOrDefault(u => u.RoleId == 1)
-                                   ?? context.Users.Include(u => u.Role).FirstOrDefault();
-                    if (customer != null)
-                    {
-                        SessionManager.CurrentUser = customer;
-                    }
-                }
-                catch
-                {
-                }
-            }
-
+            if (!SessionManager.RequireLogin(this)) return false;
             headerControl?.RefreshAuthAndCart();
+            return true;
         }
 
         private void LoadOrdersFromDatabase()
@@ -253,12 +245,25 @@ namespace BookStoreManagementSystem
                 var dbOrder = context.Orders.FirstOrDefault(o => o.OrderId == _selectedOrder.OrderId);
                 if (dbOrder == null) return;
 
+                bool canExtend = string.Equals(dbOrder.OrderStatus, "Renting", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(dbOrder.OrderStatus, "Đang thuê", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(dbOrder.OrderStatus, "Overdue", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(dbOrder.OrderStatus, "Quá hạn", StringComparison.OrdinalIgnoreCase);
+
+                if (!canExtend)
+                {
+                    MessageBox.Show("Đơn hàng này hiện không ở trạng thái có thể gia hạn!", "Không thể gia hạn", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    LoadOrdersFromDatabase();
+                    return;
+                }
+
                 dbOrder.TotalAmount += fee;
-                dbOrder.ShippingAddress = $"{dbOrder.ShippingAddress} [Gia hạn +7 ngày đến {DateTime.Now.AddDays(7):dd/MM/yyyy}]";
+                dbOrder.OrderStatus = "Renting";
+                dbOrder.ShippingAddress = OrderViewModel.BuildExtendedRentalShippingAddress(dbOrder.ShippingAddress, 7, fee, out var newDueDate);
                 context.SaveChanges();
 
                 LoadOrdersFromDatabase();
-                MessageBox.Show($"⏳ Đã gia hạn đơn thuê {_selectedOrder.OrderCode} thêm 7 ngày thành công!", "Thành công", MessageBoxButton.OK, MessageBoxImage.Information);
+                MessageBox.Show($"⏳ Đã gia hạn đơn thuê {_selectedOrder.OrderCode} thêm 7 ngày (Hạn trả mới: {newDueDate:dd/MM/yyyy}) thành công!", "Thành công", MessageBoxButton.OK, MessageBoxImage.Information);
             }
             catch (Exception ex)
             {
@@ -324,6 +329,16 @@ namespace BookStoreManagementSystem
                     context.SaveChanges();
                 }
 
+                int parsedRentalDays = 7;
+                if (_selectedOrder.IsRentalOrder)
+                {
+                    var match = Regex.Match(_selectedOrder.ShippingAddress ?? string.Empty, @"\[THUÊ\s+(\d+)\s+NGÀY");
+                    if (match.Success && int.TryParse(match.Groups[1].Value, out int days))
+                    {
+                        parsedRentalDays = SessionManager.NormalizeRentalDays(days);
+                    }
+                }
+
                 int addedCount = 0;
                 foreach (var item in _selectedOrder.Items)
                 {
@@ -344,6 +359,10 @@ namespace BookStoreManagementSystem
                             Quantity = Math.Min(dbBook.StockQuantity, item.Quantity),
                             AddedAt = DateTime.UtcNow
                         });
+                    }
+                    if (string.Equals(dbBook.BookStatus, "Cho thuê", StringComparison.OrdinalIgnoreCase))
+                    {
+                        SessionManager.SetCartRentalDays(userId, item.BookId, parsedRentalDays);
                     }
                     addedCount++;
                 }
@@ -397,6 +416,9 @@ namespace BookStoreManagementSystem
                 sb.AppendLine($"  SL: {item.Quantity} x {item.FormattedUnitPrice} = {item.FormattedSubTotal}");
             }
             sb.AppendLine("------------------------------------------------");
+            sb.AppendLine($"Tiền sách:      {_selectedOrder.FormattedItemsSubtotal}");
+            sb.AppendLine($"Phí vận chuyển: {_selectedOrder.FormattedShippingFee}");
+            sb.AppendLine($"Giảm giá:       {_selectedOrder.FormattedDiscountAmount}");
             sb.AppendLine($"TỔNG CỘNG:      {_selectedOrder.FormattedTotalAmount}");
             sb.AppendLine("================================================");
 
@@ -442,8 +464,19 @@ namespace BookStoreManagementSystem
 
                 if (dbOrder == null) return;
 
+                if (!OrderViewModel.IsPendingCancelable(dbOrder.OrderStatus))
+                {
+                    MessageBox.Show("Đơn hàng đã chuyển sang trạng thái xử lý hoặc đang thuê, không thể tự hủy!", "Không thể hủy đơn", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    LoadOrdersFromDatabase();
+                    return;
+                }
+
                 dbOrder.OrderStatus = "Cancelled";
                 dbOrder.CancelReason = reason.Trim();
+                if (string.Equals(dbOrder.PaymentStatus, "Paid", StringComparison.OrdinalIgnoreCase))
+                {
+                    dbOrder.PaymentStatus = "Refunded";
+                }
                 foreach (var item in dbOrder.OrderItems)
                 {
                     var book = context.Books.FirstOrDefault(b => b.BookId == item.BookId);

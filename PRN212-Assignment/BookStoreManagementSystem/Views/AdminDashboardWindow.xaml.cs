@@ -39,7 +39,14 @@ namespace BookStoreManagementSystem
 
         private void AdminDashboardWindow_Loaded(object sender, RoutedEventArgs e)
         {
-            HomePage.EnsureRichSampleCatalogIfNeeded();
+            if (!SessionManager.IsAdmin)
+            {
+                MessageBox.Show("Chỉ tài khoản Quản trị viên (Admin) mới có quyền truy cập Admin Dashboard!", "Không có quyền truy cập", MessageBoxButton.OK, MessageBoxImage.Warning);
+                var home = new HomePage();
+                home.Show();
+                Close();
+                return;
+            }
             SetActiveTab("Overview");
             LoadAllDashboardData();
         }
@@ -140,30 +147,6 @@ namespace BookStoreManagementSystem
                     .Include(b => b.BookImages)
                     .OrderByDescending(b => b.BookId)
                     .ToList();
-
-                _allBooks = books.Select(b =>
-                {
-                    var coverImgData = b.BookImages.FirstOrDefault(i => i.IsCover)?.ImageData
-                                       ?? b.BookImages.FirstOrDefault()?.ImageData;
-                    return new BookCardViewModel
-                    {
-                        BookId = b.BookId,
-                        CategoryId = b.CategoryId,
-                        Title = b.Title,
-                        Author = b.Author,
-                        CategoryName = b.Category?.CategoryName ?? "Chưa phân loại",
-                        Publisher = b.Publisher,
-                        PublicationYear = b.PublicationYear,
-                        Isbn = b.Isbn,
-                        Price = b.Price,
-                        StockQuantity = b.StockQuantity,
-                        Description = b.Description,
-                        BookStatus = string.IsNullOrWhiteSpace(b.BookStatus) ? "Bán" : b.BookStatus,
-                        RawCoverImage = coverImgData,
-                        CoverImage = BookCardViewModel.LoadImageSafe(coverImgData),
-                        CreatedAt = b.CreatedAt
-                    };
-                }).ToList();
 
                 _allBooks = books.Select(BookCardViewModel.FromEntity).ToList();
                 // 3. Orders
@@ -931,6 +914,12 @@ namespace BookStoreManagementSystem
                 var cat = context.Categories.FirstOrDefault(c => c.CategoryId == _selectedCategory.CategoryId.Value);
                 if (cat == null) return;
 
+                if (context.Categories.Any(c => c.CategoryId != cat.CategoryId && c.CategoryName.ToLower() == name.ToLower()))
+                {
+                    MessageBox.Show("Tên thể loại này đã tồn tại!", "Trùng tên", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    return;
+                }
+
                 cat.CategoryName = name;
                 cat.Description = string.IsNullOrEmpty(desc) ? null : desc;
                 context.SaveChanges();
@@ -1057,27 +1046,24 @@ namespace BookStoreManagementSystem
                     }
                 }
 
-                bool isLocked = IsOrderLocked(order.OrderStatus, order.PaymentStatus);
+                bool isLocked = OrderViewModel.IsFinalOrderStatus(order.OrderStatus);
+                bool isAlreadyPaid = string.Equals(order.PaymentStatus, "Paid", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(order.PaymentStatus, "Đã thanh toán", StringComparison.OrdinalIgnoreCase);
+                bool canConfirmReturn = !isLocked && order.IsRentalOrder && (
+                    order.CanReturnBook ||
+                    string.Equals(order.OrderStatus, "ReturnPending", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(order.OrderStatus, "Chờ xác nhận trả", StringComparison.OrdinalIgnoreCase));
+
                 cbAdminEditOrderStatus.IsEnabled = !isLocked;
-                cbAdminEditPaymentStatus.IsEnabled = !isLocked;
+                cbAdminEditPaymentStatus.IsEnabled = !isLocked && !isAlreadyPaid;
                 btnUpdateOrderStatus.IsEnabled = !isLocked;
-                btnConfirmBookReturn.IsEnabled = !isLocked;
+                btnConfirmBookReturn.IsEnabled = canConfirmReturn;
             }
         }
 
-        private static bool IsOrderLocked(string? orderStatus, string? paymentStatus)
+        private static bool IsOrderLocked(string? orderStatus)
         {
-            bool isFinalOrderStatus = string.Equals(orderStatus, "Cancelled", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(orderStatus, "Returned", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(orderStatus, "Completed", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(orderStatus, "Đã hủy", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(orderStatus, "Đã trả sách", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(orderStatus, "Hoàn thành", StringComparison.OrdinalIgnoreCase);
-
-            bool isPaid = string.Equals(paymentStatus, "Paid", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(paymentStatus, "Đã thanh toán", StringComparison.OrdinalIgnoreCase);
-
-            return isFinalOrderStatus || isPaid;
+            return OrderViewModel.IsFinalOrderStatus(orderStatus);
         }
 
         private void btnUpdateOrderStatus_Click(object sender, RoutedEventArgs e)
@@ -1088,9 +1074,9 @@ namespace BookStoreManagementSystem
                 return;
             }
 
-            if (IsOrderLocked(_selectedOrder.OrderStatus, _selectedOrder.PaymentStatus))
+            if (IsOrderLocked(_selectedOrder.OrderStatus))
             {
-                MessageBox.Show("Đơn hàng đã ở trạng thái khóa (Đã hủy / Đã trả sách / Hoàn thành / Đã thanh toán), không thể chỉnh sửa!", "Không thể chỉnh sửa", MessageBoxButton.OK, MessageBoxImage.Warning);
+                MessageBox.Show("Đơn hàng đã ở trạng thái kết thúc (Đã hủy / Đã trả sách / Hoàn thành), không thể chỉnh sửa!", "Không thể chỉnh sửa", MessageBoxButton.OK, MessageBoxImage.Warning);
                 return;
             }
 
@@ -1104,32 +1090,51 @@ namespace BookStoreManagementSystem
                 using var context = new BookStoreDbContext();
                 var order = context.Orders
                     .Include(o => o.OrderItems)
+                        .ThenInclude(oi => oi.Book)
                     .FirstOrDefault(o => o.OrderId == _selectedOrder.OrderId);
 
                 if (order == null) return;
 
-                if (IsOrderLocked(order.OrderStatus, order.PaymentStatus))
+                if (IsOrderLocked(order.OrderStatus))
                 {
-                    MessageBox.Show("Đơn hàng đã ở trạng thái khóa (Đã hủy / Đã trả sách / Hoàn thành / Đã thanh toán), không thể chỉnh sửa!", "Không thể chỉnh sửa", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    MessageBox.Show("Đơn hàng đã ở trạng thái kết thúc (Đã hủy / Đã trả sách / Hoàn thành), không thể chỉnh sửa!", "Không thể chỉnh sửa", MessageBoxButton.OK, MessageBoxImage.Warning);
                     return;
                 }
 
                 string oldStatus = order.OrderStatus;
+                bool wasPaid = string.Equals(order.PaymentStatus, "Paid", StringComparison.OrdinalIgnoreCase);
+
                 order.OrderStatus = newOrderStatus;
-                order.PaymentStatus = newPaymentStatus;
+                if (string.Equals(newOrderStatus, "Cancelled", StringComparison.OrdinalIgnoreCase) && wasPaid)
+                {
+                    order.PaymentStatus = "Refunded";
+                }
+                else if (wasPaid && string.Equals(newPaymentStatus, "Unpaid", StringComparison.OrdinalIgnoreCase))
+                {
+                    order.PaymentStatus = "Paid";
+                }
+                else
+                {
+                    order.PaymentStatus = newPaymentStatus;
+                }
 
                 // Nếu chuyển sang Cancelled hoặc Returned từ trạng thái chưa hoàn kho -> hoàn lại tồn kho
                 bool wasReturnedOrCancelled = string.Equals(oldStatus, "Returned", StringComparison.OrdinalIgnoreCase)
                                            || string.Equals(oldStatus, "Cancelled", StringComparison.OrdinalIgnoreCase);
-                bool isNowReturnedOrCancelled = string.Equals(newOrderStatus, "Returned", StringComparison.OrdinalIgnoreCase)
-                                             || string.Equals(newOrderStatus, "Cancelled", StringComparison.OrdinalIgnoreCase);
+                bool isCancelling = string.Equals(newOrderStatus, "Cancelled", StringComparison.OrdinalIgnoreCase);
+                bool isReturning = string.Equals(newOrderStatus, "Returned", StringComparison.OrdinalIgnoreCase);
 
-                if (!wasReturnedOrCancelled && isNowReturnedOrCancelled)
+                if (!wasReturnedOrCancelled && (isCancelling || isReturning))
                 {
+                    bool hasMixedSaleBooks = order.OrderItems.Any(oi => oi.Book != null && !string.Equals(oi.Book.BookStatus, "Cho thuê", StringComparison.OrdinalIgnoreCase))
+                                          && order.OrderItems.Any(oi => oi.Book != null && string.Equals(oi.Book.BookStatus, "Cho thuê", StringComparison.OrdinalIgnoreCase));
+
                     foreach (var item in order.OrderItems)
                     {
-                        var book = context.Books.FirstOrDefault(b => b.BookId == item.BookId);
-                        if (book != null)
+                        var book = item.Book ?? context.Books.FirstOrDefault(b => b.BookId == item.BookId);
+                        if (book == null) continue;
+
+                        if (isCancelling || !hasMixedSaleBooks || string.Equals(book.BookStatus, "Cho thuê", StringComparison.OrdinalIgnoreCase))
                         {
                             book.StockQuantity += item.Quantity;
                         }
@@ -1154,9 +1159,15 @@ namespace BookStoreManagementSystem
                 return;
             }
 
-            if (IsOrderLocked(_selectedOrder.OrderStatus, _selectedOrder.PaymentStatus))
+            if (IsOrderLocked(_selectedOrder.OrderStatus))
             {
-                MessageBox.Show("Đơn hàng đã ở trạng thái khóa (Đã hủy / Đã trả sách / Hoàn thành / Đã thanh toán), không thể chỉnh sửa!", "Không thể chỉnh sửa", MessageBoxButton.OK, MessageBoxImage.Warning);
+                MessageBox.Show("Đơn hàng đã ở trạng thái kết thúc (Đã hủy / Đã trả sách / Hoàn thành), không thể chỉnh sửa!", "Không thể chỉnh sửa", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+
+            if (!_selectedOrder.IsRentalOrder)
+            {
+                MessageBox.Show("Chỉ có thể xác nhận hoàn trả sách cho đơn thuê!", "Không hợp lệ", MessageBoxButton.OK, MessageBoxImage.Warning);
                 return;
             }
 
@@ -1165,23 +1176,27 @@ namespace BookStoreManagementSystem
                 using var context = new BookStoreDbContext();
                 var order = context.Orders
                     .Include(o => o.OrderItems)
+                        .ThenInclude(oi => oi.Book)
                     .FirstOrDefault(o => o.OrderId == _selectedOrder.OrderId);
 
                 if (order == null) return;
 
-                if (IsOrderLocked(order.OrderStatus, order.PaymentStatus))
+                if (IsOrderLocked(order.OrderStatus))
                 {
-                    MessageBox.Show("Đơn hàng đã ở trạng thái khóa (Đã hủy / Đã trả sách / Hoàn thành / Đã thanh toán), không thể chỉnh sửa!", "Không thể chỉnh sửa", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    MessageBox.Show("Đơn hàng đã ở trạng thái kết thúc (Đã hủy / Đã trả sách / Hoàn thành), không thể chỉnh sửa!", "Không thể chỉnh sửa", MessageBoxButton.OK, MessageBoxImage.Warning);
                     return;
                 }
 
                 order.OrderStatus = "Returned";
                 order.PaymentStatus = "Paid";
 
+                bool hasMixedSaleBooks = order.OrderItems.Any(oi => oi.Book != null && !string.Equals(oi.Book.BookStatus, "Cho thuê", StringComparison.OrdinalIgnoreCase))
+                                      && order.OrderItems.Any(oi => oi.Book != null && string.Equals(oi.Book.BookStatus, "Cho thuê", StringComparison.OrdinalIgnoreCase));
+
                 foreach (var item in order.OrderItems)
                 {
-                    var book = context.Books.FirstOrDefault(b => b.BookId == item.BookId);
-                    if (book != null)
+                    var book = item.Book ?? context.Books.FirstOrDefault(b => b.BookId == item.BookId);
+                    if (book != null && (!hasMixedSaleBooks || string.Equals(book.BookStatus, "Cho thuê", StringComparison.OrdinalIgnoreCase)))
                     {
                         book.StockQuantity += item.Quantity;
                     }
@@ -1311,6 +1326,9 @@ namespace BookStoreManagementSystem
                 var userOrders = _allOrders.Where(o => o.UserId == u.UserId).ToList();
                 dgAdminSelectedUserOrders.ItemsSource = userOrders;
                 txtSelectedUserOrdersHeader.Text = $"📦 Lịch Sử Đơn Hàng Của '{u.FullName}' ({userOrders.Count} đơn • Tổng chi: {u.FormattedTotalSpent})";
+                btnToggleBanUser.Content = string.Equals(u.UserStatus, "deActive", StringComparison.OrdinalIgnoreCase)
+                    ? "🔓 Mở Khóa"
+                    : "🔒 Khóa TK";
             }
         }
 
@@ -1334,6 +1352,7 @@ namespace BookStoreManagementSystem
             txtAdminUserPassword.Text = "";
             dgAdminSelectedUserOrders.ItemsSource = null;
             txtSelectedUserOrdersHeader.Text = "📦 Lịch Sử Đơn Mua & Thuê Của Tài Khoản Đang Chọn (Chọn 1 tài khoản ở bảng trên)";
+            btnToggleBanUser.Content = "🔒 Khóa TK";
         }
 
         private void btnAddUser_Click(object sender, RoutedEventArgs e)
@@ -1351,6 +1370,23 @@ namespace BookStoreManagementSystem
                 return;
             }
 
+            if (!email.Contains('@') || !email.Contains('.'))
+            {
+                MessageBox.Show("Địa chỉ Email không hợp lệ!", "Lỗi định dạng", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+
+            string? normalizedPhone = null;
+            if (!string.IsNullOrEmpty(phone))
+            {
+                if (!LoginWindow.IsLikelyPhoneNumber(phone))
+                {
+                    MessageBox.Show("Số điện thoại không hợp lệ (cần đúng 10 chữ số)!", "Lỗi định dạng", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    return;
+                }
+                normalizedPhone = LoginWindow.NormalizePhoneDigits(phone);
+            }
+
             try
             {
                 using var context = new BookStoreDbContext();
@@ -1360,14 +1396,29 @@ namespace BookStoreManagementSystem
                     return;
                 }
 
+                if (!string.IsNullOrEmpty(normalizedPhone))
+                {
+                    bool duplicatePhone = context.Users
+                        .Where(u => u.PhoneNumber != null && u.PhoneNumber != "")
+                        .AsEnumerable()
+                        .Any(u => LoginWindow.NormalizePhoneDigits(u.PhoneNumber!) == normalizedPhone);
+
+                    if (duplicatePhone)
+                    {
+                        MessageBox.Show("Số điện thoại này đã được đăng ký cho tài khoản khác!", "Trùng SĐT", MessageBoxButton.OK, MessageBoxImage.Warning);
+                        return;
+                    }
+                }
+
                 var user = new User
                 {
                     FullName = fullName,
                     Email = email,
-                    PhoneNumber = string.IsNullOrEmpty(phone) ? null : phone,
+                    PhoneNumber = normalizedPhone,
                     Address = string.IsNullOrEmpty(addr) ? null : addr,
-                    PasswordHash = pwd,
+                    PasswordHash = LoginWindow.ComputeSha256(pwd),
                     RoleId = roleId,
+                    UserStatus = "active",
                     CreatedAt = DateTime.UtcNow
                 };
 
@@ -1407,6 +1458,23 @@ namespace BookStoreManagementSystem
                 return;
             }
 
+            if (!isOtherAccount && (!email.Contains('@') || !email.Contains('.')))
+            {
+                MessageBox.Show("Địa chỉ Email không hợp lệ!", "Lỗi định dạng", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+
+            string? normalizedPhone = null;
+            if (!string.IsNullOrEmpty(phone))
+            {
+                if (!LoginWindow.IsLikelyPhoneNumber(phone))
+                {
+                    MessageBox.Show("Số điện thoại không hợp lệ (cần đúng 10 chữ số)!", "Lỗi định dạng", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    return;
+                }
+                normalizedPhone = LoginWindow.NormalizePhoneDigits(phone);
+            }
+
             try
             {
                 using var context = new BookStoreDbContext();
@@ -1419,17 +1487,31 @@ namespace BookStoreManagementSystem
                     return;
                 }
 
+                if (!string.IsNullOrEmpty(normalizedPhone))
+                {
+                    bool duplicatePhone = context.Users
+                        .Where(u => u.UserId != user.UserId && u.PhoneNumber != null && u.PhoneNumber != "")
+                        .AsEnumerable()
+                        .Any(u => LoginWindow.NormalizePhoneDigits(u.PhoneNumber!) == normalizedPhone);
+
+                    if (duplicatePhone)
+                    {
+                        MessageBox.Show("Số điện thoại này đã được đăng ký cho tài khoản khác!", "Trùng SĐT", MessageBoxButton.OK, MessageBoxImage.Warning);
+                        return;
+                    }
+                }
+
                 user.FullName = fullName;
                 if (!isOtherAccount)
                 {
                     user.Email = email;
                 }
-                user.PhoneNumber = string.IsNullOrEmpty(phone) ? null : phone;
+                user.PhoneNumber = normalizedPhone;
                 user.Address = string.IsNullOrEmpty(addr) ? null : addr;
                 user.RoleId = roleId;
                 if (!isOtherAccount && !string.IsNullOrEmpty(pwd))
                 {
-                    user.PasswordHash = pwd;
+                    user.PasswordHash = LoginWindow.ComputeSha256(pwd);
                 }
 
                 context.SaveChanges();
@@ -1446,13 +1528,13 @@ namespace BookStoreManagementSystem
         {
             if (_selectedUser == null)
             {
-                MessageBox.Show("Vui lòng chọn một người dùng cần xóa!", "Chưa chọn", MessageBoxButton.OK, MessageBoxImage.Warning);
+                MessageBox.Show("Vui lòng chọn một người dùng cần khóa/mở khóa!", "Chưa chọn", MessageBoxButton.OK, MessageBoxImage.Warning);
                 return;
             }
 
             if (SessionManager.CurrentUser != null && _selectedUser.UserId == SessionManager.CurrentUser.UserId)
             {
-                MessageBox.Show("Bạn không thể tự xóa tài khoản Admin đang đăng nhập!", "Không hợp lệ", MessageBoxButton.OK, MessageBoxImage.Warning);
+                MessageBox.Show("Bạn không thể tự khóa tài khoản Admin đang đăng nhập!", "Không hợp lệ", MessageBoxButton.OK, MessageBoxImage.Warning);
                 return;
             }
 
@@ -1467,7 +1549,20 @@ namespace BookStoreManagementSystem
 
                 if (string.Equals(user.UserStatus, "deActive", StringComparison.OrdinalIgnoreCase))
                 {
-                    MessageBox.Show($"Tài khoản '{user.FullName}' đã ở trạng thái deActive!\nLý do: {user.BanReason}", "Thông báo", MessageBoxButton.OK, MessageBoxImage.Information);
+                    var confirmUnlock = MessageBox.Show(
+                        $"Tài khoản '{user.FullName}' đang bị khóa (Lý do: {user.BanReason}).\nBạn có muốn mở khóa (kích hoạt lại) tài khoản này không?",
+                        "Xác nhận mở khóa tài khoản",
+                        MessageBoxButton.YesNo,
+                        MessageBoxImage.Question);
+
+                    if (confirmUnlock != MessageBoxResult.Yes) return;
+
+                    user.UserStatus = "active";
+                    user.BanReason = null;
+                    context.SaveChanges();
+                    btnClearUserForm_Click(sender, e);
+                    LoadAllDashboardData();
+                    MessageBox.Show($"✅ Đã mở khóa tài khoản '{user.FullName}' (active)!", "Thành công", MessageBoxButton.OK, MessageBoxImage.Information);
                     return;
                 }
 
@@ -1483,7 +1578,7 @@ namespace BookStoreManagementSystem
             }
             catch (Exception ex)
             {
-                MessageBox.Show($"Lỗi khi vô hiệu hóa người dùng:\n{ex.Message}", "Lỗi CSDL", MessageBoxButton.OK, MessageBoxImage.Error);
+                MessageBox.Show($"Lỗi khi cập nhật trạng thái người dùng:\n{ex.Message}", "Lỗi CSDL", MessageBoxButton.OK, MessageBoxImage.Error);
             }
         }
 

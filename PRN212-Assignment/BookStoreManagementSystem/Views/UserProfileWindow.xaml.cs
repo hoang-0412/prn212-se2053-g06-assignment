@@ -29,31 +29,18 @@ namespace BookStoreManagementSystem
 
         private void UserProfileWindow_Loaded(object sender, RoutedEventArgs e)
         {
-            EnsureLoggedInUser();
+            if (!EnsureLoggedInUser())
+            {
+                btnBack_Click(this, new RoutedEventArgs());
+                return;
+            }
             LoadProfileAndOrders();
             _isLoaded = true;
         }
 
-        private void EnsureLoggedInUser()
+        private bool EnsureLoggedInUser()
         {
-            if (SessionManager.CurrentUser != null) return;
-
-            try
-            {
-                using var context = new BookStoreDbContext();
-                var defaultUser = context.Users
-                    .Include(u => u.Role)
-                    .FirstOrDefault(u => u.RoleId == 1)
-                    ?? context.Users.Include(u => u.Role).FirstOrDefault();
-
-                if (defaultUser != null)
-                {
-                    SessionManager.CurrentUser = defaultUser;
-                }
-            }
-            catch
-            {
-            }
+            return SessionManager.RequireLogin(this);
         }
 
         private void LoadProfileAndOrders()
@@ -103,6 +90,7 @@ namespace BookStoreManagementSystem
                     OrderStatus = o.OrderStatus,
                     PaymentMethod = o.PaymentMethod,
                     PaymentStatus = o.PaymentStatus,
+                    CancelReason = o.CancelReason,
                     CreatedAt = o.CreatedAt,
                     TotalQuantity = o.OrderItems.Sum(i => i.Quantity),
                     ItemsSummary = string.Join(", ", o.OrderItems.Select(i => $"{i.Book?.Title} (x{i.Quantity})")),
@@ -210,6 +198,17 @@ namespace BookStoreManagementSystem
                 return;
             }
 
+            string? normalizedPhone = null;
+            if (!string.IsNullOrEmpty(phone))
+            {
+                if (!LoginWindow.IsLikelyPhoneNumber(phone))
+                {
+                    MessageBox.Show("Số điện thoại không hợp lệ (cần đúng 10 chữ số)!", "Lỗi định dạng", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    return;
+                }
+                normalizedPhone = LoginWindow.NormalizePhoneDigits(phone);
+            }
+
             try
             {
                 using var context = new BookStoreDbContext();
@@ -221,12 +220,26 @@ namespace BookStoreManagementSystem
                     return;
                 }
 
+                if (!string.IsNullOrEmpty(normalizedPhone))
+                {
+                    bool duplicatePhone = context.Users
+                        .Where(u => u.UserId != currentUserId && u.PhoneNumber != null && u.PhoneNumber != "")
+                        .AsEnumerable()
+                        .Any(u => LoginWindow.NormalizePhoneDigits(u.PhoneNumber!) == normalizedPhone);
+
+                    if (duplicatePhone)
+                    {
+                        MessageBox.Show("Số điện thoại này đã được đăng ký bởi một tài khoản khác!", "Trùng số điện thoại", MessageBoxButton.OK, MessageBoxImage.Warning);
+                        return;
+                    }
+                }
+
                 var user = context.Users.Include(u => u.Role).FirstOrDefault(u => u.UserId == currentUserId);
                 if (user == null) return;
 
                 user.FullName = fullName;
                 user.Email = email;
-                user.PhoneNumber = string.IsNullOrEmpty(phone) ? null : phone;
+                user.PhoneNumber = normalizedPhone;
                 user.Address = string.IsNullOrEmpty(address) ? null : address;
 
                 context.SaveChanges();
@@ -285,7 +298,7 @@ namespace BookStoreManagementSystem
                     return;
                 }
 
-                user.PasswordHash = newPwd;
+                user.PasswordHash = LoginWindow.ComputeSha256(newPwd);
                 context.SaveChanges();
                 SessionManager.CurrentUser = user;
 
@@ -322,13 +335,25 @@ namespace BookStoreManagementSystem
                     var order = context.Orders.FirstOrDefault(o => o.OrderId == orderVm.OrderId);
                     if (order == null) return;
 
+                    bool canExtend = string.Equals(order.OrderStatus, "Renting", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(order.OrderStatus, "Đang thuê", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(order.OrderStatus, "Overdue", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(order.OrderStatus, "Quá hạn", StringComparison.OrdinalIgnoreCase);
+
+                    if (!canExtend)
+                    {
+                        MessageBox.Show("Đơn hàng này hiện không ở trạng thái có thể gia hạn!", "Không thể gia hạn", MessageBoxButton.OK, MessageBoxImage.Warning);
+                        LoadProfileAndOrders();
+                        return;
+                    }
+
                     order.TotalAmount += extensionFee;
                     order.OrderStatus = "Renting";
-                    order.ShippingAddress = $"{order.ShippingAddress} [Đã gia hạn +7 ngày đến {DateTime.Now.AddDays(7):dd/MM/yyyy}]";
+                    order.ShippingAddress = OrderViewModel.BuildExtendedRentalShippingAddress(order.ShippingAddress, 7, extensionFee, out var newDueDate);
                     context.SaveChanges();
 
                     LoadProfileAndOrders();
-                    MessageBox.Show($"⏳ Đã gia hạn đơn thuê {orderVm.OrderCode} thêm 7 ngày thành công!", "Gia hạn thành công", MessageBoxButton.OK, MessageBoxImage.Information);
+                    MessageBox.Show($"⏳ Đã gia hạn đơn thuê {orderVm.OrderCode} thêm 7 ngày (Hạn trả mới: {newDueDate:dd/MM/yyyy}) thành công!", "Gia hạn thành công", MessageBoxButton.OK, MessageBoxImage.Information);
                 }
                 catch (Exception ex)
                 {
@@ -375,6 +400,12 @@ namespace BookStoreManagementSystem
         {
             if (sender is Button btn && btn.Tag is OrderViewModel orderVm)
             {
+                if (!orderVm.CanCancel)
+                {
+                    MessageBox.Show("Chỉ có thể hủy đơn hàng đang ở trạng thái 'Chờ xác nhận'!", "Không thể hủy đơn", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    return;
+                }
+
                 if (MessageBox.Show(
                     $"Bạn có chắc chắn muốn hủy đơn hàng {orderVm.OrderCode} không?",
                     "Xác nhận hủy đơn",
@@ -393,7 +424,19 @@ namespace BookStoreManagementSystem
 
                     if (order == null) return;
 
+                    if (!OrderViewModel.IsPendingCancelable(order.OrderStatus))
+                    {
+                        MessageBox.Show("Đơn hàng đã chuyển trạng thái xử lý, không thể tự hủy!", "Không thể hủy đơn", MessageBoxButton.OK, MessageBoxImage.Warning);
+                        LoadProfileAndOrders();
+                        return;
+                    }
+
                     order.OrderStatus = "Cancelled";
+                    order.CancelReason = "Khách hàng tự hủy từ hồ sơ cá nhân";
+                    if (string.Equals(order.PaymentStatus, "Paid", StringComparison.OrdinalIgnoreCase))
+                    {
+                        order.PaymentStatus = "Refunded";
+                    }
                     foreach (var item in order.OrderItems)
                     {
                         var book = context.Books.FirstOrDefault(b => b.BookId == item.BookId);

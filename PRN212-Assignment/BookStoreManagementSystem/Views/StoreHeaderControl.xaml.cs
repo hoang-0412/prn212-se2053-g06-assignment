@@ -1,9 +1,11 @@
 using System;
 using System.Linq;
+using System.Text;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using BookStoreManagementSystem.Models;
+using Microsoft.EntityFrameworkCore;
 
 namespace BookStoreManagementSystem
 {
@@ -173,6 +175,52 @@ namespace BookStoreManagementSystem
             NavigateToWindow(home);
         }
 
+        public static void ShowActivePromotionsDialog()
+        {
+            try
+            {
+                using var context = new BookStoreDbContext();
+                var now = DateTime.UtcNow;
+                var activeVouchers = context.Vouchers
+                    .AsNoTracking()
+                    .Where(v => v.IsActive && v.StartAt <= now && v.ExpiryAt >= now && v.SavedCount < v.TotalQuantity)
+                    .OrderByDescending(v => v.DiscountValue)
+                    .ToList();
+
+                if (!activeVouchers.Any())
+                {
+                    MessageBox.Show(
+                        "Hiện tại chưa có mã khuyến mãi nào đang mở.\nVui lòng quay lại sau hoặc kiểm tra ví voucher trong Hồ Sơ Cá Nhân!",
+                        "Chương Trình Khuyến Mãi",
+                        MessageBoxButton.OK,
+                        MessageBoxImage.Information);
+                    return;
+                }
+
+                var sb = new StringBuilder();
+                sb.AppendLine("🎁 ƯU ĐÃI ĐANG ÁP DỤNG TẠI G07 BOOKSTORE:\n");
+                foreach (var v in activeVouchers)
+                {
+                    string discountText = v.DiscountType == "Percent"
+                        ? $"Giảm {v.DiscountValue:N0}%"
+                        : $"Giảm {v.DiscountValue:N0} đ";
+                    int remaining = Math.Max(0, v.TotalQuantity - v.SavedCount);
+                    sb.AppendLine($"• Mã {v.Code} ({v.Name}): {discountText} • Còn {remaining} lượt • HSD: {v.ExpiryAt.ToLocalTime():dd/MM/yyyy}");
+                }
+                sb.AppendLine("\nNhập mã trực tiếp tại màn hình Giỏ Hàng & Thanh Toán!");
+
+                MessageBox.Show(sb.ToString(), "Chương Trình Khuyến Mãi", MessageBoxButton.OK, MessageBoxImage.Information);
+            }
+            catch
+            {
+                MessageBox.Show(
+                    "Không thể tải danh sách khuyến mãi từ CSDL. Vui lòng thử lại sau!",
+                    "Chương Trình Khuyến Mãi",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Warning);
+            }
+        }
+
         private void btnNavPromotions_Click(object sender, RoutedEventArgs e)
         {
             if (PromotionsClicked != null)
@@ -180,16 +228,7 @@ namespace BookStoreManagementSystem
                 PromotionsClicked.Invoke(this, EventArgs.Empty);
                 return;
             }
-            MessageBox.Show(
-                "🎁 ƯU ĐÃI ĐANG ÁP DỤNG TẠI G07 BOOKSTORE:\n\n" +
-                "• Mã BOOK10: Giảm 10% cho mọi đơn hàng\n" +
-                "• Mã SINHVIEN: Giảm 15% cho đơn thuê sách\n" +
-                "• Mã VIP50K: Giảm trực tiếp 50.000 đ cho đơn từ 300.000 đ\n" +
-                "• Mã FREESHIP: Miễn phí giao hàng toàn quốc\n\n" +
-                "Nhập mã trực tiếp tại màn hình Giỏ Hàng & Thanh Toán!",
-                "Chương Trình Khuyến Mãi",
-                MessageBoxButton.OK,
-                MessageBoxImage.Information);
+            ShowActivePromotionsDialog();
         }
 
         private void btnToggleSearch_Click(object sender, RoutedEventArgs e)
@@ -211,6 +250,8 @@ namespace BookStoreManagementSystem
                 return;
             }
             if (Window.GetWindow(this) is CartCheckoutWindow) return;
+            if (!SessionManager.RequireLogin(Window.GetWindow(this))) return;
+            RefreshAuthAndCart();
             NavigateToWindow(new CartCheckoutWindow());
         }
 
@@ -218,6 +259,8 @@ namespace BookStoreManagementSystem
         {
             popupUserMenu.IsOpen = false;
             if (Window.GetWindow(this) is CustomerOrdersWindow) return;
+            if (!SessionManager.RequireLogin(Window.GetWindow(this))) return;
+            RefreshAuthAndCart();
             NavigateToWindow(new CustomerOrdersWindow());
         }
 
@@ -225,12 +268,15 @@ namespace BookStoreManagementSystem
         {
             popupUserMenu.IsOpen = false;
             if (Window.GetWindow(this) is UserProfileWindow) return;
+            if (!SessionManager.RequireLogin(Window.GetWindow(this))) return;
+            RefreshAuthAndCart();
             NavigateToWindow(new UserProfileWindow("Home"));
         }
 
         private void btnOpenAdmin_Click(object sender, RoutedEventArgs e)
         {
             popupUserMenu.IsOpen = false;
+            if (!SessionManager.IsAdmin) return;
             if (Window.GetWindow(this) is AdminDashboardWindow) return;
             NavigateToWindow(new AdminDashboardWindow());
         }

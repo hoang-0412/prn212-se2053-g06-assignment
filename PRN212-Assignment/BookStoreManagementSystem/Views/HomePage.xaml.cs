@@ -39,7 +39,6 @@ namespace BookStoreManagementSystem
 
         private void HomePage_Loaded(object sender, RoutedEventArgs e)
         {
-            EnsureRichSampleCatalogIfNeeded();
             UpdateUserHeaderUI();
             LoadDataFromDatabase();
             LoadUserCartFromDatabase();
@@ -92,16 +91,7 @@ namespace BookStoreManagementSystem
         private void headerControl_PromotionsClicked(object? sender, EventArgs e)
         {
             headerControl.SetActiveNav("Promotions");
-            MessageBox.Show(
-                "🎁 ƯU ĐÃI ĐANG ÁP DỤNG TẠI G07 BOOKSTORE:\n\n" +
-                "• Mã BOOK10: Giảm 10% cho mọi đơn hàng\n" +
-                "• Mã SINHVIEN: Giảm 15% cho đơn thuê sách\n" +
-                "• Mã VIP50K: Giảm trực tiếp 50.000 đ cho đơn từ 300.000 đ\n" +
-                "• Mã FREESHIP: Miễn phí giao hàng toàn quốc\n\n" +
-                "Nhập mã trực tiếp tại màn hình Giỏ Hàng & Thanh Toán!",
-                "Chương Trình Khuyến Mãi",
-                MessageBoxButton.OK,
-                MessageBoxImage.Information);
+            StoreHeaderControl.ShowActivePromotionsDialog();
         }
 
         private void headerControl_SearchClicked(object? sender, EventArgs e)
@@ -114,144 +104,6 @@ namespace BookStoreManagementSystem
             {
                 gridHeaderSearchBar.Visibility = Visibility.Visible;
                 txtSearch.Focus();
-            }
-        }
-
-        public static void EnsureRichSampleCatalogIfNeeded()
-        {
-            try
-            {
-                using var context = new BookStoreDbContext();
-                EnsureValidBookCoversInDatabase(context);
-                if (context.Books.Count() <= 3)
-                {
-                    var extraCategories = new (string Name, string Desc)[]
-                    {
-                        ("Văn học - Tiểu thuyết", "Tác phẩm văn học kinh điển trong nước và quốc tế"),
-                        ("Kỹ năng sống - Tâm lý", "Sách phát triển bản thân, tư duy phản biện và tâm lý học"),
-                        ("Khoa học - Lịch sử", "Khám phá vũ trụ, lịch sử nhân loại và tri thức khoa học")
-                    };
-
-                    foreach (var c in extraCategories)
-                    {
-                        if (!context.Categories.Any(x => x.CategoryName == c.Name))
-                        {
-                            context.Categories.Add(new Category { CategoryName = c.Name, Description = c.Desc });
-                        }
-                    }
-                    context.SaveChanges();
-
-                    var catMap = context.Categories.ToDictionary(c => c.CategoryName, c => c.CategoryId);
-                    int defaultCatId = catMap.Values.FirstOrDefault();
-
-                var starterBooks = new[]
-                    {
-                        new Book
-                        {
-                            CategoryId = catMap.GetValueOrDefault("Công nghệ thông tin", defaultCatId),
-                            Title = "The Pragmatic Programmer",
-                            Author = "Andrew Hunt & David Thomas",
-                            Publisher = "Addison-Wesley",
-                            PublicationYear = 2019,
-                            Isbn = "9780135957059",
-                            Price = 520000m,
-                            StockQuantity = 18,
-                            BookStatus = "Bán",
-                            Description = "Cuốn sách gối đầu giường giúp lập trình viên rèn luyện tư duy thiết kế phần mềm chuyên nghiệp."
-                        },
-                        new Book
-                        {
-                            CategoryId = catMap.GetValueOrDefault("Công nghệ thông tin", defaultCatId),
-                            Title = "Designing Data-Intensive Applications",
-                            Author = "Martin Kleppmann",
-                            Publisher = "O'Reilly Media",
-                            PublicationYear = 2017,
-                            Isbn = "9781449373320",
-                            Price = 650000m,
-                            StockQuantity = 10,
-                            BookStatus = "Cho thuê",
-                            Description = "Kiến thức cốt lõi về kiến trúc hệ thống phân tán, cơ sở dữ liệu lớn và xử lý dữ liệu hiệu năng cao."
-                        },
-                        new Book
-                        {
-                            CategoryId = catMap.GetValueOrDefault("Kinh tế - Khởi nghiệp", defaultCatId),
-                            Title = "Khởi Nghiệp Tinh Gọn (The Lean Startup)",
-                            Author = "Eric Ries",
-                            Publisher = "NXB Trẻ",
-                            PublicationYear = 2021,
-                            Isbn = "9786041182011",
-                            Price = 155000m,
-                            StockQuantity = 25,
-                            BookStatus = "Bán",
-                            Description = "Phương pháp xây dựng doanh nghiệp khởi nghiệp hiện đại, tối ưu sản phẩm và kiểm chứng thị trường."
-                        },
-                        new Book
-                        {
-                            CategoryId = catMap.GetValueOrDefault("Kinh tế - Khởi nghiệp", defaultCatId),
-                            Title = "Tâm Lý Học Về Tiền (The Psychology of Money)",
-                            Author = "Morgan Housel",
-                            Publisher = "NXB Dân Trí",
-                            PublicationYear = 2022,
-                            Isbn = "9786043317015",
-                            Price = 189000m,
-                            StockQuantity = 12,
-                            BookStatus = "Cho thuê",
-                            Description = "19 câu chuyện sâu sắc về cách con người ứng xử với tiền bạc, đầu tư và hạnh phúc tài chính."
-                        },
-                        new Book
-                        {
-                            CategoryId = catMap.GetValueOrDefault("Văn học - Tiểu thuyết", defaultCatId),
-                            Title = "Nhà Giả Kim (The Alchemist)",
-                            Author = "Paulo Coelho",
-                            Publisher = "NXB Hội Nhà Văn",
-                            PublicationYear = 2020,
-                            Isbn = "9786049916441",
-                            Price = 85000m,
-                            StockQuantity = 35,
-                            BookStatus = "Bán",
-                            Description = "Hành trình đi tìm kho báu và theo đuổi ước mơ của chàng chăn cừu Santiago."
-                        },
-                        new Book
-                        {
-                            CategoryId = catMap.GetValueOrDefault("Kỹ năng sống - Tâm lý", defaultCatId),
-                            Title = "Tư Duy Nhanh Và Chậm (Thinking, Fast and Slow)",
-                            Author = "Daniel Kahneman",
-                            Publisher = "NXB Thế Giới",
-                            PublicationYear = 2021,
-                            Isbn = "9786047791026",
-                            Price = 245000m,
-                            StockQuantity = 14,
-                            BookStatus = "Cho thuê",
-                            Description = "Khám phá hai hệ thống tư duy chi phối nhận thức và quyết định của con người."
-                        },
-                        new Book
-                        {
-                            CategoryId = catMap.GetValueOrDefault("Khoa học - Lịch sử", defaultCatId),
-                            Title = "Sapiens: Lược Sử Loài Người",
-                            Author = "Yuval Noah Harari",
-                            Publisher = "NXB Tri Thức",
-                            PublicationYear = 2021,
-                            Isbn = "9786049436253",
-                            Price = 260000m,
-                            StockQuantity = 22,
-                            BookStatus = "Bán",
-                            Description = "Toàn cảnh lịch sử tiến hóa, văn minh và tương lai của loài người."
-                        }
-                    };
-
-                    foreach (var b in starterBooks)
-                    {
-                        if (!context.Books.Any(x => x.Isbn == b.Isbn))
-                        {
-                            context.Books.Add(b);
-                        }
-                    }
-                    context.SaveChanges();
-                }
-            }
-            catch
-            {
-                // Ignore if DB connection isn't ready yet; LoadDataFromDatabase will report if needed
             }
         }
 
@@ -359,7 +211,7 @@ namespace BookStoreManagementSystem
                     txtSpotlightTitle.Text = _spotlightBook.Title;
                     txtSpotlightAuthor.Text = $"Tác giả: {_spotlightBook.Author}";
                     txtSpotlightPrice.Text = _spotlightBook.FormattedPrice;
-                    txtSpotlightDesc.Text = _spotlightBook.Description;
+                    txtSpotlightDesc.Text = _spotlightBook.DescriptionDisplay;
                 }
 
                 // Bind Featured Bestsellers (4 books)
@@ -406,17 +258,23 @@ namespace BookStoreManagementSystem
                         if (ci.Book != null)
                         {
                             bool isRent = string.Equals(ci.Book.BookStatus, "Cho thuê", StringComparison.OrdinalIgnoreCase);
-                            decimal rent7Price = Math.Max(10000m, Math.Round(ci.Book.Price * 0.15m / 1000m, 0) * 1000m);
+                            int rentDays = isRent
+                                ? SessionManager.GetCartRentalDays(SessionManager.CurrentUser.UserId, ci.BookId, 7)
+                                : 0;
+                            decimal rentPrice = isRent
+                                ? BookCardViewModel.CalculateRentalPrice(ci.Book.Price, rentDays)
+                                : ci.Book.Price;
 
                             _cartItems.Add(new CartItemViewModel
                             {
                                 BookId = ci.BookId,
                                 Title = ci.Book.Title,
                                 OriginalBookPrice = ci.Book.Price,
-                                UnitPrice = isRent ? rent7Price : ci.Book.Price,
+                                UnitPrice = rentPrice,
                                 Quantity = ci.Quantity,
                                 OrderType = isRent ? "Thuê" : "Mua",
-                                RentalDays = isRent ? 7 : 0,
+                                RentalDays = rentDays,
+                                IsForRent = isRent,
                                 CoverImage = _allBooks.FirstOrDefault(b => b.BookId == ci.BookId)?.CoverImage
                             });
                         }
@@ -690,7 +548,7 @@ namespace BookStoreManagementSystem
             txtDetailPublisher.Text = string.IsNullOrEmpty(book.Publisher) ? "Đang cập nhật" : book.Publisher;
             txtDetailYear.Text = book.PublicationYear.HasValue ? book.PublicationYear.Value.ToString() : "Đang cập nhật";
             txtDetailIsbn.Text = string.IsNullOrEmpty(book.Isbn) ? "Đang cập nhật" : book.Isbn;
-            txtDetailDescription.Text = book.Description;
+            txtDetailDescription.Text = book.DescriptionDisplay;
 
             imgDetailCover.Source = _selectedGalleryImage?.ImageSource ?? book.CoverImage;
             txtDetailImageCount.Text = $"🖼️ Album ảnh ({book.GalleryImages.Count})";
@@ -795,7 +653,7 @@ namespace BookStoreManagementSystem
                 txtDetailPublisher.Text = string.IsNullOrEmpty(book.Publisher) ? "Đang cập nhật" : book.Publisher;
                 txtDetailYear.Text = book.PublicationYear.HasValue ? book.PublicationYear.Value.ToString() : "Đang cập nhật";
                 txtDetailIsbn.Text = string.IsNullOrEmpty(book.Isbn) ? "Đang cập nhật" : book.Isbn;
-                txtDetailDescription.Text = book.Description;
+                txtDetailDescription.Text = book.DescriptionDisplay;
 
                 btnDetailAddToCart.IsEnabled = book.IsInStock;
                 btnDetailRentBook.IsEnabled = book.IsInStock;
@@ -899,6 +757,8 @@ namespace BookStoreManagementSystem
         private void btnConfirmRentNow_Click(object sender, RoutedEventArgs e)
         {
             if (_selectedBookForRent == null) return;
+            if (!SessionManager.RequireLogin(this)) return;
+            UpdateUserHeaderUI();
 
             var phone = txtRentPhone.Text.Trim();
             var address = txtRentAddress.Text.Trim();
@@ -929,8 +789,8 @@ namespace BookStoreManagementSystem
                     UserId = userId,
                     TotalAmount = fee,
                     OrderStatus = "Renting",
-                    ShippingAddress = $"[THUÊ {days} NGÀY - Hạn trả: {dueDateStr}] {address}",
-                    RecipientPhone = phone,
+                    ShippingAddress = OrderViewModel.SafeTruncate($"[THUÊ {days} NGÀY - Hạn trả: {dueDateStr}] {address}", 255),
+                    RecipientPhone = OrderViewModel.SafeTruncate(phone, 20),
                     PaymentMethod = $"Thuê sách ({days} ngày)",
                     PaymentStatus = "Paid",
                     CreatedAt = DateTime.UtcNow
@@ -995,6 +855,25 @@ namespace BookStoreManagementSystem
                 return;
             }
 
+            if (orderType == "Thuê" && !book.IsForRent)
+            {
+                MessageBox.Show("Quyển sách này hiện chỉ áp dụng hình thức Mua sở hữu!", "Không hợp lệ", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+            if (orderType == "Mua" && !book.IsForSale)
+            {
+                MessageBox.Show("Quyển sách này hiện chỉ áp dụng hình thức Cho thuê!", "Không hợp lệ", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+
+            bool wasLoggedIn = SessionManager.IsLoggedIn;
+            if (!SessionManager.RequireLogin(this)) return;
+            if (!wasLoggedIn)
+            {
+                UpdateUserHeaderUI();
+                LoadUserCartFromDatabase();
+            }
+
             var totalInCartForBook = _cartItems.Where(c => c.BookId == book.BookId).Sum(c => c.Quantity);
             if (totalInCartForBook >= book.StockQuantity)
             {
@@ -1002,10 +881,24 @@ namespace BookStoreManagementSystem
                 return;
             }
 
-            var existingItem = _cartItems.FirstOrDefault(c => c.BookId == book.BookId && c.OrderType == orderType && c.RentalDays == rentalDays);
+            int normalizedDays = orderType == "Thuê" ? SessionManager.NormalizeRentalDays(rentalDays) : 0;
+            decimal normalizedPrice = orderType == "Thuê"
+                ? BookCardViewModel.CalculateRentalPrice(book.Price, normalizedDays)
+                : book.Price;
+
+            if (orderType == "Thuê" && SessionManager.CurrentUser != null)
+            {
+                SessionManager.SetCartRentalDays(SessionManager.CurrentUser.UserId, book.BookId, normalizedDays);
+            }
+
+            var existingItem = _cartItems.FirstOrDefault(c => c.BookId == book.BookId);
             if (existingItem != null)
             {
                 existingItem.Quantity++;
+                existingItem.OrderType = orderType;
+                existingItem.RentalDays = normalizedDays;
+                existingItem.UnitPrice = normalizedPrice;
+                existingItem.IsForRent = book.IsForRent;
             }
             else
             {
@@ -1014,10 +907,11 @@ namespace BookStoreManagementSystem
                     BookId = book.BookId,
                     Title = book.Title,
                     OriginalBookPrice = book.Price,
-                    UnitPrice = unitPrice,
+                    UnitPrice = normalizedPrice,
                     Quantity = 1,
                     OrderType = orderType,
-                    RentalDays = rentalDays,
+                    RentalDays = normalizedDays,
+                    IsForRent = book.IsForRent,
                     CoverImage = book.CoverImage
                 });
             }
@@ -1040,7 +934,9 @@ namespace BookStoreManagementSystem
 
         private void btnOpenCart_Click(object sender, RoutedEventArgs e)
         {
-            UpdateCartBadge();
+            if (!SessionManager.RequireLogin(this)) return;
+            UpdateUserHeaderUI();
+            LoadUserCartFromDatabase();
             var cartWin = new CartCheckoutWindow();
             cartWin.Show();
             Close();
@@ -1084,6 +980,10 @@ namespace BookStoreManagementSystem
                 else
                 {
                     _cartItems.Remove(item);
+                    if (SessionManager.CurrentUser != null)
+                    {
+                        SessionManager.RemoveCartRentalDays(SessionManager.CurrentUser.UserId, item.BookId);
+                    }
                 }
                 icCartItems.Items.Refresh();
                 UpdateCartBadge();
@@ -1096,6 +996,10 @@ namespace BookStoreManagementSystem
             if (sender is Button btn && btn.Tag is CartItemViewModel item)
             {
                 _cartItems.Remove(item);
+                if (SessionManager.CurrentUser != null)
+                {
+                    SessionManager.RemoveCartRentalDays(SessionManager.CurrentUser.UserId, item.BookId);
+                }
                 icCartItems.Items.Refresh();
                 UpdateCartBadge();
                 SyncCartToDatabase();
@@ -1104,47 +1008,12 @@ namespace BookStoreManagementSystem
 
         private int EnsureCustomerUserId(BookStoreDbContext context)
         {
-            if (SessionManager.CurrentUser != null)
+            if (SessionManager.CurrentUser != null && SessionManager.IsActiveUser)
             {
                 return SessionManager.CurrentUser.UserId;
             }
 
-            // Nếu đang ở chế độ Khách vãng lai, lấy tài khoản Customer mặc định trong DB (hoặc tạo mới)
-            var defaultCustomer = context.Users
-                .Include(u => u.Role)
-                .FirstOrDefault(u => u.RoleId == 1)
-                ?? context.Users.Include(u => u.Role).FirstOrDefault();
-
-            if (defaultCustomer != null)
-            {
-                SessionManager.CurrentUser = defaultCustomer;
-                UpdateUserHeaderUI();
-                return defaultCustomer.UserId;
-            }
-
-            var role = context.Roles.FirstOrDefault() ?? new Role { RoleName = "Customer" };
-            if (role.RoleId == 0)
-            {
-                context.Roles.Add(role);
-                context.SaveChanges();
-            }
-
-            var newGuestUser = new User
-            {
-                RoleId = role.RoleId,
-                FullName = "Khách hàng BookStore",
-                Email = "khachhang@bookstore.com",
-                PasswordHash = "123456",
-                PhoneNumber = txtCheckoutPhone.Text.Trim(),
-                Address = txtCheckoutAddress.Text.Trim(),
-                CreatedAt = DateTime.UtcNow
-            };
-            context.Users.Add(newGuestUser);
-            context.SaveChanges();
-
-            SessionManager.CurrentUser = newGuestUser;
-            UpdateUserHeaderUI();
-            return newGuestUser.UserId;
+            throw new InvalidOperationException("Vui lòng đăng nhập để thực hiện giao dịch!");
         }
 
         private void btnCheckout_Click(object sender, RoutedEventArgs e)
@@ -1154,6 +1023,9 @@ namespace BookStoreManagementSystem
                 MessageBox.Show("Giỏ hàng của bạn đang trống! Vui lòng chọn sách trước khi thanh toán.", "Thông báo", MessageBoxButton.OK, MessageBoxImage.Information);
                 return;
             }
+
+            if (!SessionManager.RequireLogin(this)) return;
+            UpdateUserHeaderUI();
 
             var phone = txtCheckoutPhone.Text.Trim();
             var address = txtCheckoutAddress.Text.Trim();
@@ -1165,11 +1037,14 @@ namespace BookStoreManagementSystem
                 return;
             }
 
-            var total = _cartItems.Sum(x => x.SubTotal);
-            bool hasRentalItems = _cartItems.Any(x => x.OrderType == "Thuê");
+            var buyItems = _cartItems.Where(x => x.OrderType != "Thuê").ToList();
+            var rentItems = _cartItems.Where(x => x.OrderType == "Thuê").ToList();
+            decimal shippingFee = buyItems.Any() ? 25000m : 0m;
+            var total = _cartItems.Sum(x => x.SubTotal) + shippingFee;
+            bool hasRentalItems = rentItems.Any();
 
             var result = MessageBox.Show(
-                $"Xác nhận đặt đơn hàng gồm {_cartItems.Sum(x => x.Quantity)} cuốn sách với tổng số tiền {total:N0} đ?\n\n" +
+                $"Xác nhận đặt đơn hàng gồm {_cartItems.Sum(x => x.Quantity)} cuốn sách (Phí ship: {shippingFee:N0} đ) với tổng số tiền {total:N0} đ?\n\n" +
                 $"• Người nhận: {SessionManager.DisplayName} ({phone})\n" +
                 $"• Địa chỉ: {address}\n" +
                 $"• Thanh toán: {paymentMethod}", 
@@ -1184,40 +1059,82 @@ namespace BookStoreManagementSystem
                 using var context = new BookStoreDbContext();
                 int userId = EnsureCustomerUserId(context);
 
-                int maxRentDays = _cartItems.Where(x => x.OrderType == "Thuê").Select(x => x.RentalDays).DefaultIfEmpty(0).Max();
-                string finalAddress = hasRentalItems
-                    ? $"[THUÊ {maxRentDays} NGÀY - Hạn trả: {DateTime.Now.AddDays(maxRentDays):dd/MM/yyyy}] {address}"
-                    : address;
-
-                var order = new Order
+                foreach (var group in _cartItems.GroupBy(i => i.BookId))
                 {
-                    UserId = userId,
-                    TotalAmount = total,
-                    OrderStatus = hasRentalItems ? "Renting" : "Pending",
-                    ShippingAddress = finalAddress,
-                    RecipientPhone = phone,
-                    PaymentMethod = paymentMethod.Length > 50 ? paymentMethod.Substring(0, 50) : paymentMethod,
-                    PaymentStatus = paymentMethod.Contains("COD", StringComparison.OrdinalIgnoreCase) ? "Unpaid" : "Paid",
-                    CreatedAt = DateTime.UtcNow
-                };
+                    var dbBook = context.Books.FirstOrDefault(b => b.BookId == group.Key);
+                    int requiredQty = group.Sum(x => x.Quantity);
+                    if (dbBook == null || dbBook.StockQuantity < requiredQty)
+                    {
+                        MessageBox.Show("Hiện chúng tôi chưa thể cung cấp đủ số lượng bạn yêu cầu", "Thông báo", MessageBoxButton.OK, MessageBoxImage.Warning);
+                        return;
+                    }
+                }
 
-                context.Orders.Add(order);
-                context.SaveChanges();
+                var createdCodes = new List<string>();
+                string payStatus = paymentMethod.Contains("COD", StringComparison.OrdinalIgnoreCase) ? "Unpaid" : "Paid";
 
-                foreach (var item in _cartItems)
+                if (buyItems.Any())
                 {
-                    context.OrderItems.Add(new OrderItem
+                    var buyOrder = new Order
                     {
-                        OrderId = order.OrderId,
-                        BookId = item.BookId,
-                        Quantity = item.Quantity,
-                        UnitPrice = item.UnitPrice
-                    });
+                        UserId = userId,
+                        TotalAmount = buyItems.Sum(x => x.SubTotal) + shippingFee,
+                        OrderStatus = "Pending",
+                        ShippingAddress = OrderViewModel.SafeTruncate(address, 255),
+                        RecipientPhone = OrderViewModel.SafeTruncate(phone, 20),
+                        PaymentMethod = OrderViewModel.SafeTruncate(paymentMethod, 50),
+                        PaymentStatus = payStatus,
+                        CreatedAt = DateTime.UtcNow
+                    };
+                    context.Orders.Add(buyOrder);
+                    context.SaveChanges();
+                    createdCodes.Add($"#ORD-{buyOrder.OrderId:D4}");
 
-                    var dbBook = context.Books.FirstOrDefault(b => b.BookId == item.BookId);
-                    if (dbBook != null)
+                    foreach (var item in buyItems)
                     {
-                        dbBook.StockQuantity = Math.Max(0, dbBook.StockQuantity - item.Quantity);
+                        context.OrderItems.Add(new OrderItem
+                        {
+                            OrderId = buyOrder.OrderId,
+                            BookId = item.BookId,
+                            Quantity = item.Quantity,
+                            UnitPrice = item.UnitPrice
+                        });
+                        var dbBook = context.Books.FirstOrDefault(b => b.BookId == item.BookId);
+                        if (dbBook != null) dbBook.StockQuantity = Math.Max(0, dbBook.StockQuantity - item.Quantity);
+                    }
+                }
+
+                if (rentItems.Any())
+                {
+                    int maxRentDays = rentItems.Max(x => x.RentalDays);
+                    string rentAddr = $"[THUÊ {maxRentDays} NGÀY - Hạn trả: {DateTime.Now.AddDays(maxRentDays):dd/MM/yyyy}] {address}";
+                    string rentMethod = buyItems.Any() ? $"Thuê sách ({maxRentDays} ngày)" : paymentMethod;
+                    var rentOrder = new Order
+                    {
+                        UserId = userId,
+                        TotalAmount = rentItems.Sum(x => x.SubTotal),
+                        OrderStatus = "Renting",
+                        ShippingAddress = OrderViewModel.SafeTruncate(rentAddr, 255),
+                        RecipientPhone = OrderViewModel.SafeTruncate(phone, 20),
+                        PaymentMethod = OrderViewModel.SafeTruncate(rentMethod, 50),
+                        PaymentStatus = payStatus,
+                        CreatedAt = DateTime.UtcNow
+                    };
+                    context.Orders.Add(rentOrder);
+                    context.SaveChanges();
+                    createdCodes.Add($"#ORD-{rentOrder.OrderId:D4}");
+
+                    foreach (var item in rentItems)
+                    {
+                        context.OrderItems.Add(new OrderItem
+                        {
+                            OrderId = rentOrder.OrderId,
+                            BookId = item.BookId,
+                            Quantity = item.Quantity,
+                            UnitPrice = item.UnitPrice
+                        });
+                        var dbBook = context.Books.FirstOrDefault(b => b.BookId == item.BookId);
+                        if (dbBook != null) dbBook.StockQuantity = Math.Max(0, dbBook.StockQuantity - item.Quantity);
                     }
                 }
 
@@ -1229,6 +1146,7 @@ namespace BookStoreManagementSystem
                 }
 
                 context.SaveChanges();
+                SessionManager.ClearCartRentalDays(userId);
 
                 _cartItems.Clear();
                 icCartItems.Items.Refresh();
@@ -1238,9 +1156,9 @@ namespace BookStoreManagementSystem
 
                 MessageBox.Show(
                     $"🎉 Đặt hàng thành công!\n\n" +
-                    $"• Mã hóa đơn: #ORD-{order.OrderId:D4}\n" +
+                    $"• Mã hóa đơn: {string.Join(", ", createdCodes)}\n" +
                     $"• Tổng thanh toán: {total:N0} đ\n" +
-                    $"• Trạng thái: {(hasRentalItems ? "Đang thuê sách (Renting)" : "Chờ xác nhận giao hàng (Pending)")}\n\n" +
+                    $"• Trạng thái: {(hasRentalItems && !buyItems.Any() ? "Đang thuê sách (Renting)" : "Đã ghi nhận đơn hàng")}\n\n" +
                     $"Đơn hàng đã được lưu vào CSDL BookStoreDB. Bạn có thể kiểm tra tại mục '📦 Đơn Mua & Thuê'.",
                     "Thanh toán thành công",
                     MessageBoxButton.OK,
@@ -1255,7 +1173,8 @@ namespace BookStoreManagementSystem
         // ==================== MY ORDERS & BOOK RENTALS MODAL ====================
         private void btnOpenMyOrders_Click(object sender, RoutedEventArgs e)
         {
-            LoadCustomerOrders();
+            if (!SessionManager.RequireLogin(this)) return;
+            UpdateUserHeaderUI();
             var ordersWin = new CustomerOrdersWindow();
             ordersWin.Show();
             Close();
@@ -1383,7 +1302,18 @@ namespace BookStoreManagementSystem
 
                     if (order == null) return;
 
+                    if (!OrderViewModel.IsPendingCancelable(order.OrderStatus))
+                    {
+                        MessageBox.Show("Đơn hàng đã chuyển trạng thái xử lý hoặc đang thuê, không thể tự hủy!", "Không thể hủy đơn", MessageBoxButton.OK, MessageBoxImage.Warning);
+                        LoadCustomerOrders();
+                        return;
+                    }
+
                     order.OrderStatus = "Cancelled";
+                    if (string.Equals(order.PaymentStatus, "Paid", StringComparison.OrdinalIgnoreCase))
+                    {
+                        order.PaymentStatus = "Refunded";
+                    }
 
                     foreach (var item in order.OrderItems)
                     {
@@ -1410,25 +1340,16 @@ namespace BookStoreManagementSystem
         // ==================== ADMIN & AUTH NAVIGATION ====================
         private void btnOpenAdmin_Click(object sender, RoutedEventArgs e)
         {
+            if (!SessionManager.IsLoggedIn)
+            {
+                if (!SessionManager.RequireLogin(this)) return;
+                UpdateUserHeaderUI();
+            }
+
             if (!SessionManager.IsAdmin)
             {
-                // Tự động đăng nhập nhanh Admin hoặc hỏi người dùng
-                try
-                {
-                    using var context = new BookStoreDbContext();
-                    var adminUser = context.Users
-                        .Include(u => u.Role)
-                        .FirstOrDefault(u => u.RoleId == 2 || u.Role.RoleName == "Admin");
-
-                    if (adminUser != null)
-                    {
-                        SessionManager.CurrentUser = adminUser;
-                    }
-                }
-                catch
-                {
-                    // Ignore
-                }
+                MessageBox.Show("Chỉ tài khoản Quản trị viên (Admin) mới có quyền truy cập Admin Dashboard!", "Không có quyền truy cập", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
             }
 
             var adminWin = new AdminDashboardWindow();
@@ -1445,6 +1366,8 @@ namespace BookStoreManagementSystem
 
         private void btnOpenProfile_Click(object sender, RoutedEventArgs e)
         {
+            if (!SessionManager.RequireLogin(this)) return;
+            UpdateUserHeaderUI();
             var profileWin = new UserProfileWindow("Home");
             profileWin.Show();
             Close();

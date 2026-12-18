@@ -94,14 +94,14 @@ namespace BookStoreManagementSystem
                     var normalizedEmail = rawInput.ToLower();
                     existingUser = context.Users
                         .Include(u => u.Role)
-                        .FirstOrDefault(u => u.Email.ToLower() == normalizedEmail);
+                        .FirstOrDefault(u => u.Email.ToLower() == normalizedEmail && u.Email != "walkin@bookstore.local");
                 }
                 else
                 {
                     var normalizedDigits = NormalizePhoneDigits(rawInput);
                     var candidates = context.Users
                         .Include(u => u.Role)
-                        .Where(u => u.PhoneNumber != null && u.PhoneNumber != "")
+                        .Where(u => u.Email != "walkin@bookstore.local" && u.PhoneNumber != null && u.PhoneNumber != "")
                         .ToList();
 
                     existingUser = candidates.FirstOrDefault(u => NormalizePhoneDigits(u.PhoneNumber!) == normalizedDigits);
@@ -109,6 +109,20 @@ namespace BookStoreManagementSystem
 
                 if (existingUser != null)
                 {
+                    if (string.Equals(existingUser.UserStatus, "deActive", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var reasonText = string.IsNullOrWhiteSpace(existingUser.BanReason)
+                            ? "Tài khoản đã bị quản trị viên vô hiệu hóa."
+                            : existingUser.BanReason;
+                        MessageBox.Show(
+                            $"Tài khoản này đã bị khóa!\nLý do: {reasonText}",
+                            "Tài khoản bị khóa",
+                            MessageBoxButton.OK,
+                            MessageBoxImage.Warning);
+                        txtIdentifier.Focus();
+                        return;
+                    }
+
                     // Account exists -> go to Step 2 (Enter Password)
                     _matchedUser = existingUser;
                     ClearLoginPasswordInputs();
@@ -255,6 +269,16 @@ namespace BookStoreManagementSystem
             if (!passwordValid)
             {
                 MessageBox.Show("Mật khẩu không chính xác! Vui lòng kiểm tra lại.", "Đăng nhập thất bại", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+
+            if (string.Equals(_matchedUser.UserStatus, "deActive", StringComparison.OrdinalIgnoreCase))
+            {
+                var reasonText = string.IsNullOrWhiteSpace(_matchedUser.BanReason)
+                    ? "Tài khoản đã bị quản trị viên vô hiệu hóa."
+                    : _matchedUser.BanReason;
+                MessageBox.Show($"Tài khoản này đã bị khóa!\nLý do: {reasonText}", "Tài khoản bị khóa", MessageBoxButton.OK, MessageBoxImage.Warning);
+                btnBackToIdentifier_Click(sender, e);
                 return;
             }
 
@@ -473,9 +497,10 @@ namespace BookStoreManagementSystem
                     RoleId = customerRole.RoleId,
                     FullName = fullName,
                     Email = email,
-                    PasswordHash = pwd,
+                    PasswordHash = ComputeSha256(pwd),
                     PhoneNumber = normalizedPhone,
                     Address = fullAddress,
+                    UserStatus = "active",
                     CreatedAt = DateTime.UtcNow
                 };
 
@@ -563,13 +588,13 @@ namespace BookStoreManagementSystem
             }
         }
 
-        private static bool IsLikelyPhoneNumber(string input)
+        public static bool IsLikelyPhoneNumber(string input)
         {
             var digits = Regex.Replace(input, @"\D", "");
             return digits.Length == 10;
         }
 
-        private static string NormalizePhoneDigits(string phone)
+        public static string NormalizePhoneDigits(string phone)
         {
             var digits = Regex.Replace(phone, @"\D", "");
             if (digits.StartsWith("84") && digits.Length >= 10)

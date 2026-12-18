@@ -17,25 +17,17 @@ public partial class UserVouchersWindow : Window
 
     private void UserVouchersWindow_Loaded(object sender, RoutedEventArgs e)
     {
-        EnsureUserSession();
+        if (!EnsureUserSession())
+        {
+            Close();
+            return;
+        }
         LoadSavedVouchers();
     }
 
-    private void EnsureUserSession()
+    private bool EnsureUserSession()
     {
-        if (SessionManager.CurrentUser != null) return;
-
-        try
-        {
-            using var context = new BookStoreDbContext();
-            SessionManager.CurrentUser = context.Users
-                .Include(u => u.Role)
-                .FirstOrDefault(u => u.RoleId == 1)
-                ?? context.Users.Include(u => u.Role).FirstOrDefault();
-        }
-        catch
-        {
-        }
+        return SessionManager.RequireLogin(this);
     }
 
     private void LoadSavedVouchers()

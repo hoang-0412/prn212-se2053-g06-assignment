@@ -912,7 +912,7 @@
                             <UniformGrid Columns="3">
                                 <Button Content="➕ Tạo Mới" Style="{StaticResource SuccessButtonStyle}" Margin="0,0,4,0" Click="btnAddUser_Click" />
                                 <Button Content="💾 Cập Nhật" Style="{StaticResource PrimaryButtonStyle}" Margin="2,0,2,0" Click="btnUpdateUser_Click" />
-                                <Button Content="🗑️ Xóa" Style="{StaticResource DangerButtonStyle}" Margin="4,0,0,0" Click="btnDeleteUser_Click" />
+                                <Button x:Name="btnToggleBanUser" Content="🔒 Khóa TK" Style="{StaticResource DangerButtonStyle}" Margin="4,0,0,0" Click="btnDeleteUser_Click" />
                             </UniformGrid>
                         </StackPanel>
                     </Border>
